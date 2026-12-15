@@ -44,31 +44,138 @@ if (!window.__traceInitialized) {
         initTrace();
     }
 
-    /** Tab 切换 */
+    /** Tab 切换（含窄屏下 tabs 水平滚动：滚轮转横向、鼠标拖拽、左右按钮、溢出渐隐、切换后滚入视口、键盘左右切换） */
     function initTabSwitch() {
         var tabItems = $$t("#trace-tools-box .tabs-item");
         var tabContents = $$t("#trace-tools-box .tabs-content");
         if (!tabItems.length || !tabContents.length) return;
 
+        var tabsMenu = $t("#trace-tools-box .tabs-menu");
+        var tabsWrap = $t("#trace-tools-box .tabs-menu-wrap");
+        var tabsPrev = $t("#trace-tools-box .tabs-nav-prev");
+        var tabsNext = $t("#trace-tools-box .tabs-nav-next");
+
+        function updateOverflow() {
+            if (!tabsMenu) return;
+            var overflow = tabsMenu.scrollWidth > tabsMenu.clientWidth + 1;
+            tabsMenu.classList.toggle('is-overflowing', overflow);
+            if (tabsWrap) tabsWrap.classList.toggle('is-overflowing', overflow);
+            if (overflow) {
+                var atStart = tabsMenu.scrollLeft <= 1;
+                var atEnd = tabsMenu.scrollLeft + tabsMenu.clientWidth >= tabsMenu.scrollWidth - 1;
+                tabsMenu.classList.toggle('at-start', atStart);
+                tabsMenu.classList.toggle('at-end', atEnd);
+                if (tabsPrev) tabsPrev.classList.toggle('is-disabled', atStart);
+                if (tabsNext) tabsNext.classList.toggle('is-disabled', atEnd);
+            } else {
+                tabsMenu.classList.remove('at-start', 'at-end');
+                if (tabsPrev) tabsPrev.classList.remove('is-disabled');
+                if (tabsNext) tabsNext.classList.remove('is-disabled');
+            }
+        }
+
+        function ensureVisible(item) {
+            if (!tabsMenu || !item) return;
+            var barRect = tabsMenu.getBoundingClientRect();
+            var itemRect = item.getBoundingClientRect();
+            if (itemRect.left < barRect.left) {
+                tabsMenu.scrollLeft -= (barRect.left - itemRect.left) + 8;
+            } else if (itemRect.right > barRect.right) {
+                tabsMenu.scrollLeft += (itemRect.right - barRect.right) + 8;
+            }
+        }
+
+        function scrollTabsBy(direction) {
+            if (!tabsMenu) return;
+            var step = Math.max(120, Math.round(tabsMenu.clientWidth * 0.75));
+            tabsMenu.scrollLeft += direction * step;
+        }
+
+        var suppressClick = false;
+
         function activateTab(index) {
             tabItems.forEach(function(item, i) {
                 if (item && tabContents[i]) {
                     item.classList.toggle("active", i === index);
+                    item.setAttribute('aria-selected', i === index ? 'true' : 'false');
+                    item.setAttribute('tabindex', i === index ? '0' : '-1');
                     tabContents[i].classList.toggle("active", i === index);
                 }
             });
+            ensureVisible(tabItems[index]);
         }
 
         tabItems.forEach(function(tab, index) {
             if (tab) {
                 tab.addEventListener("click", function(e) {
                     e.stopPropagation();
+                    if (suppressClick) return; // 拖拽横向滚动结束后不触发 tab 切换
                     activateTab(index);
                 });
             }
         });
 
+        if (tabsMenu) {
+            tabsMenu.addEventListener('scroll', updateOverflow, { passive: true });
+
+            tabsMenu.addEventListener('wheel', function(e) {
+                if (tabsMenu.scrollWidth <= tabsMenu.clientWidth + 1) return;
+                var delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+                if (delta === 0) return;
+                tabsMenu.scrollLeft += delta;
+                e.preventDefault();
+            }, { passive: false });
+
+            // 鼠标按住拖动横向滚动（mousedown 不能 preventDefault，否则 drag 机制会把 click 派发给容器）
+            var dragState = null;
+            tabsMenu.addEventListener('mousedown', function(e) {
+                if (tabsMenu.scrollWidth <= tabsMenu.clientWidth + 1) return;
+                if (e.button !== 0 && e.button !== 1) return;
+                dragState = { startX: e.clientX, startLeft: tabsMenu.scrollLeft, moved: false, button: e.button };
+                if (e.button === 0) tabsMenu.classList.add('is-dragging');
+            });
+            document.addEventListener('mousemove', function(e) {
+                if (!dragState) return;
+                var dx = e.clientX - dragState.startX;
+                if (Math.abs(dx) > 3) dragState.moved = true;
+                if (dragState.moved) {
+                    tabsMenu.scrollLeft = dragState.startLeft - dx;
+                    if (dragState.button === 0) e.preventDefault();
+                }
+            });
+            document.addEventListener('mouseup', function() {
+                if (!dragState) return;
+                var wasDrag = dragState.moved;
+                if (dragState.button === 0) tabsMenu.classList.remove('is-dragging');
+                dragState = null;
+                if (wasDrag) {
+                    suppressClick = true;
+                    setTimeout(function() { suppressClick = false; }, 0);
+                }
+            });
+
+            tabsMenu.addEventListener('keydown', function(e) {
+                if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+                var idx = tabItems.indexOf(document.activeElement);
+                if (idx < 0) return;
+                var next = tabItems[e.key === 'ArrowRight' ? Math.min(idx + 1, tabItems.length - 1) : Math.max(idx - 1, 0)];
+                if (!next) return;
+                e.preventDefault();
+                next.focus();
+                next.click();
+            });
+        }
+
+        if (tabsPrev) tabsPrev.addEventListener('click', function(e) { e.stopPropagation(); scrollTabsBy(-1); });
+        if (tabsNext) tabsNext.addEventListener('click', function(e) { e.stopPropagation(); scrollTabsBy(1); });
+
+        window.addEventListener('resize', function() {
+            updateOverflow();
+            ensureVisible($t("#trace-tools-box .tabs-item.active"));
+        });
+
         activateTab(0);
+        updateOverflow();
     }
 
     /** JSON 显示初始化 */
@@ -161,6 +268,8 @@ if (!window.__traceInitialized) {
                 tabsLogoDom.classList.add('hidden');
                 tabsContainerDom.classList.add('visible');
                 trace_reset_allowed_value();
+                // 通知父页面展开 iframe（全宽 + 320px）
+                try { window.parent.postMessage({_trc:'expanded'}, '*'); } catch(ex) {}
             }
 
             if (closeButton && isClickAllowed) {

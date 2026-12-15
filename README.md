@@ -347,6 +347,12 @@ class TraceEndService
 **Q: 页面看不到 Trace 面板？**
 
 A: 检查：APP_ENV 非 production、APP_DEBUG=true、非 Ajax、非资源文件、CLI 模式关闭。
+面板默认**不展开**，仅在页面右下角显示一个悬浮的 **Trace** 图标；点击该图标才会展开调试面板，
+点击面板右上角关闭按钮（×）或按 `ESC` 会收起并回到右下角悬浮图标；也可用 `Ctrl+Shift+D` 展开。
+展开态高度固定 320px，各 Tab 内容区撑满面板高度、内容多时内部滚动，不随 Tab 内容多少出现底部空白。
+屏幕宽度不足以水平放下全部 Tab 时，Tab 栏（`.trace-tabs`）可**水平滚动**：鼠标滚轮在 Tab 栏上会转为横向滚动，
+触控板可横向滑动，**鼠标按住 Tab 栏左右拖动**即可横滚，Tab 栏左右两端会出现 **‹ / › 滚动按钮**（点击滚动约一屏），
+溢出时还显示一条细滚动条；两端渐隐提示可滚动方向。点击被裁切的 Tab 会自动滚入可视区，聚焦后可用 `←` / `→` 切换 Tab。
 
 **Q: SQL 分组不生效？**
 
@@ -361,6 +367,22 @@ A: 需要 `pcntl_fork` 和 `posix_kill` 函数可用（Unix/Linux 默认支持�
 A: 不会。堆栈/文件路径仅调试模式显示，生产环境只输出通用友好消息。
 
 ## 更新日志
+
+### v1.2.7 — 移除内容区折叠按钮 + Tab 栏水平滚动增强
+
+- **删除 `#trace-panel-toggle` 全部功能**：移除工具栏的「收起/展开内容区」按钮（HTML）、`#trace-panel-toggle` / `.trace-panel-collapsed` 相关 CSS（按钮旋转、内容区强制隐藏）、`toggle`/`isExpanded` 变量与点击处理、`openPanel()` 中重置 `trace-panel-collapsed` 的语句。面板显隐仅由右下角悬浮图标（展开）与关闭按钮 / `ESC`（收起）控制。
+- **`.trace-tabs` 水平滚动修复与增强**：`scroll-behavior` 由 `smooth` 改为 `auto`（`smooth` 会导致脚本写入 `scrollLeft` 读回旧值/回弹），新增 `overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch`；溢出时（`scrollWidth > clientWidth`）加 `is-overflowing` class 显示左右渐隐提示，滚动时同步 `at-start` / `at-end` 状态；鼠标滚轮在 Tab 栏上转为横向滚动（兼容纵向滚轮与触控板）；点击被裁切的 Tab 自动滚入可视区；`←` / `→` 键盘切换 Tab；窗口缩放时重算溢出状态。
+- **heredoc 回退面板同步**（`trace.css` + `trace.js` + `partials/dynamic-panel.blade.php`）：`.tabs-menu` 改为 `flex:1 1 auto; min-width:0; overflow-x:auto`，`.tabs-close` 固定右侧（`flex-shrink:0`），加入同样的滚动按钮（`.tabs-nav-prev` / `.tabs-nav-next`）/ 滚轮横滚 / 鼠标拖拽 / 溢出渐隐 / 切换滚入 / 键盘切换逻辑；`tabs-header` 不再整体滚动。
+- **鼠标用户可操作**：`#trace-debug-panel .trace-tabs-wrap` 内新增 `‹ / ›` 滚动按钮（仅溢出时显示，到端点置灰）；`.trace-tabs` 溢出时显示细滚动条并可拖拽；鼠标按住 Tab 栏左右拖动（`mousedown` 不 `preventDefault`，避免 click 落到容器上，选中文字改用静态 `user-select:none`），拖动结束后用 `suppressClick` 吞掉紧随的 click 防止误切 Tab。
+
+### v1.2.6 — 调试面板默认折叠、布局与响应式全面修复
+
+- **恢复默认不展开面板**（原始交互）：`panel.blade.php` 移除初始化时强制 `panel.style.display = 'block'` 的逻辑，默认只显示右下角悬浮 **Trace** 图标（`#trace-panel-fab`），点击图标才展开面板；新增面板关闭按钮（`#trace-panel-close`），点击/ESC 均收起面板并回到右下角悬浮图标；`Ctrl+Shift+D` 可再次展开。父页面 `parent-iframe.js` 同步改为默认折叠态（80×20），按 `expanded`/`collapsed` 消息在 100vw×320px 与 80×20 间切换，不再依赖高度上报自动展开；`iframe-reporter.js` 仅在面板展开时上报高度。
+- **修复各 Tab 内容高度不统一导致底部空白**：面板容器改为 `display:flex; flex-direction:column; height:100vh`，工具栏固定 44px，`.trace-content` 以 `flex:1 1 auto; min-height:0; overflow-y:auto` 撑满剩余高度；内容少的 Tab 不再在面板底部露出空白。同时修复 `#trace-debug-panel` 用内联 `display:block` 覆盖 CSS `display:flex` 的 bug（改用 `.trace-panel-hidden` class 控制显隐）。
+- **修复 Tab 标签换行**：`.trace-tab` 增加 `white-space:nowrap; flex-shrink:0; display:inline-flex; align-items:center`，所有 Tab 高度统一为 44px，不再出现 `SQL (2)` 被压成两行（如 "SQL" 换行 "(2)"）；重复计数徽标去重（`SQL (2)` 不再额外显示 badge 2）。
+- **修复窄屏下无法查看/操作**：工具栏结构改为「左侧 logo+性能指标｜中间 `.trace-tabs` 横向可滚动（`min-width:0; overflow-x:auto`）｜右侧固定操作区（关闭按钮，`flex-shrink:0; margin-left:auto`）」；在 1024/768/560/400px 宽度下关闭按钮始终在视口内，tabs 可横向滚动；窄屏隐藏性能指标与 logo 文案为 tabs 让位。
+> v1.2.7 起已移除「折叠/展开内容区」按钮（`#trace-panel-toggle`）及相关逻辑，只保留关闭按钮；面板显隐由右下角悬浮图标与关闭按钮/ESC 控制。
+- **样式/细节优化**：内容区、代码块、JSON/SQL 块统一 `max-width:100%; min-width:0` 防止横向溢出；自定义滚动条；`trace.css` 与 `trace.css`/`trace.js` heredoc 回退路径同步支持 `expanded` 消息；「复制」双击反馈与非安全上下文回退保持一致。
 
 ### v1.2.5 — 错误页白名单与调试面板交互修复
 

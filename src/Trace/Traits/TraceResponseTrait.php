@@ -306,7 +306,10 @@ trait TraceResponseTrait
 
         return '<div id="trace-tools-box"><div class="trace-logo"><img src="data:image/png;base64,'
             . $this->escapeHtml($logoBase64) . '" alt="Logo" class="logo"><span class="title">Trace</span></div>'
-            . '<div class="tabs-container"><div class="tabs-header"><div class="tabs-menu">' . $tabHeaders
+            . '<div class="tabs-container"><div class="tabs-header"><div class="tabs-menu-wrap">'
+            . '<button type="button" class="tabs-nav tabs-nav-prev" title="向左滚动 Tab" aria-label="向左滚动 Tab">&#8249;</button>'
+            . '<div class="tabs-menu">' . $tabHeaders . '</div>'
+            . '<button type="button" class="tabs-nav tabs-nav-next" title="向右滚动 Tab" aria-label="向右滚动 Tab">&#8250;</button>'
             . '</div><div class="tabs-close">×</div></div>' . $tabContents . '</div></div>';
     }
 
@@ -862,7 +865,7 @@ trait TraceResponseTrait
 
         return $style . "\n"
             . '<iframe id="' . $iframeId . '" srcdoc="' . $srcdoc . '" '
-            . 'style="position:fixed;bottom:0;right:0;left:auto;width:80px;z-index:2147483646;border:none;background:transparent;transition:width .25s ease,height .25s ease;height:20px;max-height:100vh;" '
+            . 'style="position:fixed;bottom:0;right:0;left:auto;width:80px;max-width:100vw;z-index:2147483646;border:none;background:transparent;height:20px;max-height:100vh;" '
             . 'title="Trace Debug Panel" scrolling="no" frameborder="0" allowtransparency="true" '
             . 'allow="clipboard-write">'
             . '</iframe>' . "\n"

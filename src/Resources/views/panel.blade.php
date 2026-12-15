@@ -1,8 +1,13 @@
 {{--
     Trace 调试面板 - 仅限内部使用
-    
+
     重要：此视图仅供 Trace 扩展包内部调用
     使用 CSS 隔离技术防止外部样式干扰
+
+    交互约定（原始行为）：
+    - 默认只显示右下角悬浮图标（#trace-panel-fab），点击后才展开调试面板
+    - 关闭按钮 / ESC 收起面板，回到右下角悬浮图标
+    - 面板高度占满 iframe 视口，内容区自行滚动（内容少时不留空白）
 --}}
 <style id="trace-panel-styles">
 /* ===== 基础重置（iframe 隔离环境，无需 all:initial） ===== */
@@ -14,69 +19,127 @@
     margin: 0;
     padding: 0;
 }
-#trace-debug-panel {
+
+/* ===== 右下角悬浮触发按钮（默认显示；点击后展开面板） ===== */
+#trace-panel-fab {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    width: 80px;
+    height: 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    border: 1px solid rgba(255, 215, 0, 0.75);
+    border-radius: 6px 0 0 6px;
+    background: linear-gradient(135deg, #eb4432 0%, #ff6b6b 100%);
+    color: #ffd700;
+    cursor: pointer;
+    z-index: 2147483647;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1;
+    box-shadow: -2px -2px 8px rgba(0, 0, 0, 0.3);
+    padding: 0;
+    margin: 0;
+    transition: width .2s ease, height .2s ease, background .2s ease;
+}
+#trace-panel-fab:hover {
+    width: 88px;
+    height: 22px;
+    background: linear-gradient(135deg, #ff6b6b 0%, #ff8787 100%);
+}
+#trace-panel-fab svg {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+}
+#trace-panel-fab .trace-fab-text {
+    letter-spacing: 0.3px;
 }
 
 /* ===== 面板容器 ===== */
 #trace-debug-panel {
     position: relative;
-    z-index: 999999 !important;
+    z-index: 2147483646 !important;
     font-size: 14px;
     line-height: 1.5;
     color: #e2e8f0;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100vh;
+    min-height: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
+}
+
+/* 默认隐藏：不写内联 display，改用 class，保证展开时是 CSS 的 display:flex（否则 flex 列布局会失效） */
+#trace-debug-panel.trace-panel-hidden {
+    display: none;
 }
 
 /* ===== 工具栏 ===== */
 #trace-debug-panel .trace-toolbar {
+    flex: 0 0 auto;
     background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%) !important;
     border-top: 1px solid rgba(102, 126, 234, 0.3);
-    padding: 0 20px;
+    margin: 0;
+    padding: 0 10px 0 14px;
     height: 44px;
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    gap: 10px;
     box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.3);
+    min-width: 0;
+    box-sizing: border-box;
 }
 
 #trace-debug-panel .trace-toolbar-left {
     display: flex;
     align-items: center;
-    gap: 20px;
+    gap: 14px;
+    flex-shrink: 0;
 }
 
 #trace-debug-panel .trace-logo {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     font-weight: 700;
-    font-size: 15px;
+    font-size: 14px;
     color: #667eea;
+    white-space: nowrap;
+    letter-spacing: 0.5px;
 }
 
 #trace-debug-panel .trace-logo svg {
-    width: 20px;
-    height: 20px;
+    width: 18px;
+    height: 18px;
     color: #667eea;
+    flex-shrink: 0;
 }
 
 #trace-debug-panel .trace-stats {
     display: flex;
     align-items: center;
-    gap: 20px;
+    gap: 12px;
 }
 
 #trace-debug-panel .trace-stat {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     font-size: 12px;
     color: #a0aec0;
+    white-space: nowrap;
 }
 
 #trace-debug-panel .trace-stat svg {
-    width: 14px;
-    height: 14px;
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
 }
 
 #trace-debug-panel .trace-stat-value {
@@ -92,15 +155,118 @@
     color: #fc8181;
 }
 
-/* ===== 标签页 ===== */
-#trace-debug-panel .trace-tabs {
+/* ===== 标签页：横向可滚动，永不换行；右侧操作按钮固定可见 ===== */
+#trace-debug-panel .trace-tabs-wrap {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 4px;
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 44px;
+}
+
+#trace-debug-panel .trace-tabs {
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 44px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    /* 溢出时显示细滚动条，鼠标用户也能拖（不溢出时由 is-overflowing 类隐藏） */
+    scrollbar-width: thin;
+    scrollbar-color: rgba(102, 126, 234, 0.55) transparent;
+    /* 不用 scroll-behavior:smooth：平滑会让 scrollLeft 写入后短时读回旧值、拖拽/定位回弹 */
+    scroll-behavior: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    /* 静态禁止选中文本：拖拽 mousedown 不能 preventDefault（会导致 click 落到容器上） */
+    user-select: none;
+    -webkit-user-select: none;
+}
+#trace-debug-panel .trace-tabs::-webkit-scrollbar {
+    height: 4px;
+}
+#trace-debug-panel .trace-tabs::-webkit-scrollbar-track {
+    background: transparent;
+}
+#trace-debug-panel .trace-tabs::-webkit-scrollbar-thumb {
+    background: rgba(102, 126, 234, 0.55);
+    border-radius: 2px;
+}
+#trace-debug-panel .trace-tabs::-webkit-scrollbar-thumb:hover {
+    background: rgba(102, 126, 234, 0.85);
+}
+/* 未溢出时隐藏滚动条（保持无滚动条的干净外观） */
+#trace-debug-panel .trace-tabs:not(.is-overflowing) {
+    scrollbar-width: none;
+}
+#trace-debug-panel .trace-tabs:not(.is-overflowing)::-webkit-scrollbar {
+    display: none;
+}
+
+/* 溢出时左右渐隐提示：表明可水平滚动（滚动到两端时对应一侧渐隐消失由 JS 切 class 控制） */
+#trace-debug-panel .trace-tabs.is-overflowing {
+    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 calc(100% - 22px), transparent 100%);
+    mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 calc(100% - 22px), transparent 100%);
+}
+#trace-debug-panel .trace-tabs.at-start {
+    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 22px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 22px), transparent 100%);
+}
+#trace-debug-panel .trace-tabs.at-end {
+    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 100%);
+    mask-image: linear-gradient(to right, transparent 0, #000 22px, #000 100%);
+}
+#trace-debug-panel .trace-tabs.at-start.at-end {
+    -webkit-mask-image: none;
+    mask-image: none;
+}
+
+/* 溢出时的左右滚动按钮（点击滚动一屏；滚到端点时对应按钮置灰） */
+#trace-debug-panel .trace-tabs-nav {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 44px;
+    flex-shrink: 0;
+    border: none;
+    background: transparent;
+    color: #8b949e;
+    cursor: pointer;
+    padding: 0;
+    line-height: 1;
+    transition: color 0.2s ease, opacity 0.2s ease;
+    z-index: 2;
+}
+#trace-debug-panel .trace-tabs-nav svg {
+    width: 13px;
+    height: 13px;
+    pointer-events: none;
+}
+#trace-debug-panel .trace-tabs-wrap.is-overflowing .trace-tabs-nav {
+    display: inline-flex;
+}
+#trace-debug-panel .trace-tabs-nav:hover {
+    color: #e2e8f0;
+}
+#trace-debug-panel .trace-tabs-nav.is-disabled,
+#trace-debug-panel .trace-tabs-nav.is-disabled:hover {
+    opacity: 0.25;
+    cursor: default;
+    color: #8b949e;
+}
+
+/* 鼠标按住拖动时的光标反馈（文本选中由 .trace-tabs 静态 user-select:none 禁止） */
+#trace-debug-panel .trace-tabs.is-dragging {
+    cursor: grabbing;
 }
 
 #trace-debug-panel .trace-tab {
-    padding: 8px 16px;
+    padding: 0 12px;
+    height: 44px;
     font-size: 12px;
     font-weight: 600;
     color: #a0aec0;
@@ -108,9 +274,14 @@
     border: none;
     border-bottom: 2px solid transparent;
     cursor: pointer;
-    transition: all 0.2s ease;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
+    transition: color 0.2s ease, background 0.2s ease, border-color 0.2s ease;
+    letter-spacing: 0.3px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    box-sizing: border-box;
 }
 
 #trace-debug-panel .trace-tab:hover {
@@ -131,34 +302,72 @@
     min-width: 18px;
     height: 18px;
     padding: 0 5px;
-    margin-left: 6px;
     background: rgba(102, 126, 234, 0.3);
     color: #667eea;
     border-radius: 9px;
     font-size: 10px;
     font-weight: 700;
+    line-height: 1;
+    flex-shrink: 0;
 }
 
-/* ===== 内容区域 ===== */
+/* ===== 工具栏右侧操作按钮：固定可见，不被 tabs 挤出视口 ===== */
+#trace-debug-panel .trace-toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    margin-left: auto;
+}
+
+#trace-debug-panel .trace-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #a0aec0;
+    cursor: pointer;
+    padding: 0;
+    line-height: 1;
+    transition: color 0.2s ease, background 0.2s ease, border-color 0.2s ease;
+    flex-shrink: 0;
+}
+#trace-debug-panel .trace-action-btn:hover {
+    color: #e2e8f0;
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(102, 126, 234, 0.3);
+}
+#trace-debug-panel .trace-action-btn svg {
+    width: 15px;
+    height: 15px;
+}
+#trace-debug-panel .trace-action-btn.trace-action-close:hover {
+    color: #fc8181;
+    background: rgba(252, 129, 129, 0.15);
+    border-color: rgba(252, 129, 129, 0.3);
+}
+
+/* ===== 内容区域：撑满剩余高度，内容少时不露空白，内容多时内部滚动 ===== */
 #trace-debug-panel .trace-content {
     display: none;
+    flex: 1 1 auto;
+    min-height: 0;
     background: #0d1117;
     border-top: 1px solid #30363d;
-    max-height: 400px;
     overflow-y: auto;
+    overflow-x: hidden;
 }
 
 #trace-debug-panel .trace-content.active {
     display: block;
 }
 
-/* 折叠按钮收起整个内容区（不破坏 .active 语义，展开后仍只显示当前 tab） */
-#trace-debug-panel.trace-panel-collapsed .trace-content {
-    display: none !important;
-}
-
 #trace-debug-panel .trace-content-inner {
-    padding: 20px;
+    padding: 10px 16px;
 }
 
 /* ===== 数据列表 ===== */
@@ -167,7 +376,7 @@
 }
 
 #trace-debug-panel .trace-list-item {
-    padding: 12px 0;
+    padding: 10px 0;
     border-bottom: 1px solid #21262d;
     display: flex;
     align-items: flex-start;
@@ -181,11 +390,12 @@
 /* 通用数据项弹性行容器：保证 label + right（无 json-string-content 中间列）时右列贴右 */
 #trace-debug-panel .trace-item-row {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 12px;
     flex-wrap: nowrap;
     width: 100%;
     box-sizing: border-box;
+    min-width: 0;
 }
 
 #trace-debug-panel .trace-item-row .json-right {
@@ -206,16 +416,18 @@
     font-size: 13px;
     color: #e6edf3;
     word-break: break-all;
+    min-width: 0;
 }
 
 /* ===== JSON Label/Value 通用样式（兼容动态渲染） ===== */
 #trace-debug-panel .json-label {
     flex-shrink: 0;
-    min-width: 200px;
+    min-width: 180px;
     font-size: 12px;
     color: #8b949e;
     text-transform: uppercase;
     letter-spacing: 0.5px;
+    word-break: break-word;
 }
 
 #trace-debug-panel .json-label a {
@@ -253,10 +465,12 @@
     color: #58a6ff;
     margin-left: auto;
     text-align: right;
+    white-space: nowrap;
 }
 
 #trace-debug-panel .json-string-content {
     flex: 1;
+    min-width: 0;
     font-size: 13px;
     color: #e6edf3;
     word-break: break-all;
@@ -307,6 +521,7 @@
     align-items: flex-start;
     gap: 6px;
     flex: 1;
+    min-width: 0;
 }
 
 /* 内嵌箭头（与文件路径同行时） */
@@ -347,6 +562,8 @@
     border-radius: 6px;
     border: 1px solid #30363d;
     overflow-x: auto;
+    max-width: 100%;
+    min-width: 0;
 }
 
 #trace-debug-panel pre.json.show {
@@ -431,6 +648,7 @@
     padding: 16px;
     margin-top: 8px;
     overflow-x: auto;
+    max-width: 100%;
 }
 
 #trace-debug-panel .trace-code-block pre {
@@ -495,6 +713,7 @@
     padding: 16px;
     margin-top: 8px;
     overflow-x: auto;
+    max-width: 100%;
 }
 
 #trace-debug-panel .trace-sql-keyword {
@@ -508,36 +727,6 @@
 
 #trace-debug-panel .trace-sql-number {
     color: #79c0ff;
-}
-
-/* ===== 折叠按钮 ===== */
-#trace-debug-panel .trace-toggle {
-    background: rgba(102, 126, 234, 0.2);
-    border: 1px solid rgba(102, 126, 234, 0.3);
-    color: #667eea;
-    padding: 6px 12px;
-    border-radius: 6px;
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all 0.2s ease;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-}
-
-#trace-debug-panel .trace-toggle:hover {
-    background: rgba(102, 126, 234, 0.3);
-}
-
-#trace-debug-panel .trace-toggle svg {
-    width: 14px;
-    height: 14px;
-    transition: transform 0.2s ease;
-}
-
-#trace-debug-panel .trace-toggle.collapsed svg {
-    transform: rotate(-90deg);
 }
 
 /* ===== 模型操作标记 ===== */
@@ -595,28 +784,45 @@
     gap: 6px;
 }
 
-/* ===== 响应式 ===== */
+/* ===== 滚动条美化 ===== */
+#trace-debug-panel .trace-content::-webkit-scrollbar { width: 10px; }
+#trace-debug-panel .trace-content::-webkit-scrollbar-track { background: #0d1117; }
+#trace-debug-panel .trace-content::-webkit-scrollbar-thumb {
+    background: #30363d;
+    border-radius: 5px;
+    border: 2px solid #0d1117;
+}
+#trace-debug-panel .trace-content::-webkit-scrollbar-thumb:hover { background: #484f58; }
+
+/* ===== 响应式（窄屏：tabs 横向滚动、按钮固定可见） ===== */
 @media (max-width: 768px) {
-    #trace-debug-panel .trace-toolbar {
-        flex-wrap: wrap;
-        height: auto;
-        padding: 10px;
-    }
-    
-    #trace-debug-panel .trace-tabs {
-        order: 3;
-        width: 100%;
-        margin-top: 10px;
-        overflow-x: auto;
-    }
-    
-    #trace-debug-panel .trace-tab {
-        white-space: nowrap;
-    }
+    #trace-debug-panel .trace-toolbar { gap: 8px; padding: 0 6px 0 8px; }
+    #trace-debug-panel .trace-toolbar-left { gap: 8px; }
+    #trace-debug-panel .trace-stats { gap: 8px; }
+    #trace-debug-panel .trace-logo { font-size: 12px; }
+    #trace-debug-panel .trace-logo svg { width: 15px; height: 15px; }
+    #trace-debug-panel .trace-tab { padding: 0 9px; font-size: 11px; height: 44px; }
+    #trace-debug-panel .trace-content-inner { padding: 8px 10px; }
+    #trace-debug-panel .json-label { min-width: 120px; font-size: 11px; }
+    #trace-debug-panel .json-right { width: 84px; font-size: 11px; }
+    #trace-debug-panel .trace-action-btn { width: 26px; height: 26px; }
+}
+
+@media (max-width: 560px) {
+    #trace-debug-panel .trace-stats { display: none; }
+    #trace-debug-panel .trace-logo span { display: none; }
 }
 </style>
 
-<div id="trace-debug-panel" style="display: none;">
+<!-- 右下角悬浮触发按钮（默认显示，点击后展开调试面板） -->
+<button type="button" class="trace-fab" id="trace-panel-fab" title="打开 Trace 调试面板 (Ctrl+Shift+D)" aria-label="打开 Trace 调试面板">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2 12h4l2-7 4 14 2-7h6"></path>
+    </svg>
+    <span class="trace-fab-text">Trace</span>
+</button>
+
+<div id="trace-debug-panel" class="trace-panel-hidden">
     <!-- 工具栏 -->
     <div class="trace-toolbar">
         <div class="trace-toolbar-left">
@@ -626,9 +832,9 @@
                     <line x1="8" y1="21" x2="16" y2="21"></line>
                     <line x1="12" y1="17" x2="12" y2="21"></line>
                 </svg>
-                TRACE
+                <span>TRACE</span>
             </div>
-            
+
             <div class="trace-stats">
                 <div class="trace-stat">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -645,28 +851,49 @@
                 </div>
             </div>
         </div>
-        
-        <div class="trace-tabs">
-            @foreach($tabs ?? [] as $key => $label)
-                <button class="trace-tab {{ $loop->first ? 'active' : '' }}" data-tab="{{ $key }}">
-                    {{ $label }}
-                    @if(isset($badges[$key]) && $badges[$key] > 0)
-                        <span class="trace-tab-badge">{{ $badges[$key] }}</span>
-                    @endif
-                </button>
-            @endforeach
+
+        <div class="trace-tabs-wrap">
+            <button type="button" class="trace-tabs-nav trace-tabs-nav-prev" title="向左滚动 Tab" aria-label="向左滚动 Tab">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="15 18 9 12 15 6"></polyline>
+                </svg>
+            </button>
+            <div class="trace-tabs" role="tablist" tabindex="-1">
+                @foreach($tabs ?? [] as $key => $label)
+                    @php
+                        // label 可能自带 "(n)" 计数（如 "SQL (2)"）；若与 badge 重复则只显示其一，避免 "SQL (2) 2"
+                        $tabLabel = (string) $label;
+                        $tabBadge = isset($badges[$key]) && $badges[$key] > 0 ? (int) $badges[$key] : 0;
+                        $showBadge = $tabBadge > 0 && !preg_match('/\(' . $tabBadge . '\)\s*$/', $tabLabel);
+                    @endphp
+                    <button type="button" class="trace-tab {{ $loop->first ? 'active' : '' }}" data-tab="{{ $key }}" role="tab" aria-selected="{{ $loop->first ? 'true' : 'false' }}">
+                        <span class="trace-tab-text">{{ $tabLabel }}</span>
+                        @if($showBadge)
+                            <span class="trace-tab-badge">{{ $tabBadge }}</span>
+                        @endif
+                    </button>
+                @endforeach
+            </div>
+            <button type="button" class="trace-tabs-nav trace-tabs-nav-next" title="向右滚动 Tab" aria-label="向右滚动 Tab">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="9 18 15 12 9 6"></polyline>
+                </svg>
+            </button>
         </div>
-        
-        <button class="trace-toggle" id="trace-panel-toggle" title="Toggle Panel">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <polyline points="6 9 12 15 18 9"></polyline>
-            </svg>
-        </button>
+
+        <div class="trace-toolbar-actions">
+            <button type="button" class="trace-action-btn trace-action-close" id="trace-panel-close" title="关闭调试面板 (ESC)" aria-label="关闭调试面板">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <line x1="18" y1="6" x2="6" y2="18"></line>
+                    <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+            </button>
+        </div>
     </div>
-    
+
     <!-- 内容区域 -->
     @foreach($contents ?? [] as $key => $content)
-        <div class="trace-content {{ $loop->first ? 'active' : '' }}" data-content="{{ $key }}">
+        <div class="trace-content {{ $loop->first ? 'active' : '' }}" data-content="{{ $key }}" role="tabpanel">
             <div class="trace-content-inner">
                 {!! $content !!}
             </div>
@@ -677,64 +904,207 @@
 <script>
 (function() {
     'use strict';
-    
+
     // 确保只初始化一次
     if (window.tracePanelInitialized) return;
     window.tracePanelInitialized = true;
-    
+
     const panel = document.getElementById('trace-debug-panel');
+    const fab = document.getElementById('trace-panel-fab');
     if (!panel) return;
-    
-    // 显示面板
-    panel.style.display = 'block';
-    
-    // 标签切换
+
     const tabs = panel.querySelectorAll('.trace-tab');
     const contents = panel.querySelectorAll('.trace-content');
-    
-    tabs.forEach(tab => {
-        tab.addEventListener('click', function() {
-            const targetTab = this.dataset.tab;
-            
-            // 更新标签状态
-            tabs.forEach(t => t.classList.remove('active'));
-            this.classList.add('active');
-            
-            // 更新内容显示
-            contents.forEach(c => {
-                c.classList.toggle('active', c.dataset.content === targetTab);
-            });
-        });
-    });
-    
-    // 折叠/展开（注意：不能直接改 .trace-content 的 inline display，
-    // 否则展开后所有 tab 内容会同时显示，破坏 .trace-content.active 的语义；
-    // 改为给面板容器加 collapsed class，由 CSS 统一控制内容区显隐。）
-    const toggle = document.getElementById('trace-panel-toggle');
-    let isExpanded = true;
+    const closeBtn = document.getElementById('trace-panel-close');
 
-    if (toggle) {
-        toggle.addEventListener('click', function() {
-            isExpanded = !isExpanded;
-            this.classList.toggle('collapsed', !isExpanded);
-            panel.classList.toggle('trace-panel-collapsed', !isExpanded);
+    // 首次加载：默认不展开面板，只显示右下角悬浮图标（父页面保持 iframe 80x20 折叠态）
+    panel.classList.add('trace-panel-hidden');
+    if (fab) fab.style.display = 'inline-flex';
+
+    /** 展开整个面板 */
+    function openPanel() {
+        panel.classList.remove('trace-panel-hidden');
+        if (fab) fab.style.display = 'none';
+        // 通知父页面切换到展开态（全宽 + 320px）
+        try { window.parent.postMessage({_trc:'expanded'}, '*'); } catch(ex) {}
+        // 等 iframe 尺寸切换完成后刷新 tabs 溢出状态 & 把激活 tab 滚入视口
+        setTimeout(function() {
+            updateTabsOverflow();
+            scrollTabIntoView(panel.querySelector('.trace-tab.active'));
+        }, 60);
+    }
+
+    /** 收起整个面板，回到右下角悬浮图标 */
+    function closePanel() {
+        panel.classList.add('trace-panel-hidden');
+        if (fab) fab.style.display = 'inline-flex';
+        try { window.parent.postMessage({_trc:'collapsed'}, '*'); } catch(ex) {}
+    }
+
+    // 右下角悬浮图标 → 展开面板
+    if (fab) {
+        fab.addEventListener('click', function(e) {
+            e.stopPropagation();
+            openPanel();
         });
     }
-    
-    // JSON 展开/折叠实现（面板自包含：Blade 面板不加载 trace.js，必须内联定义）
+
+    // 关闭按钮 → 收起面板，回到右下角图标
+    if (closeBtn) {
+        closeBtn.addEventListener('click', function(e) {
+            e.stopPropagation();
+            closePanel();
+        });
+    }
+
+    // ===== 标签栏：屏幕不够宽时水平滚动 =====
+    const tabsBar = panel.querySelector('.trace-tabs');
+    const tabsWrap = panel.querySelector('.trace-tabs-wrap');
+    const tabsPrev = panel.querySelector('.trace-tabs-nav-prev');
+    const tabsNext = panel.querySelector('.trace-tabs-nav-next');
+
+    /** 计算 tabs 栏是否溢出（可横向滚动），并同步两端渐隐提示与滚动按钮状态 */
+    function updateTabsOverflow() {
+        if (!tabsBar) return;
+        const overflow = tabsBar.scrollWidth > tabsBar.clientWidth + 1;
+        tabsBar.classList.toggle('is-overflowing', overflow);
+        if (tabsWrap) tabsWrap.classList.toggle('is-overflowing', overflow);
+        if (overflow) {
+            const atStart = tabsBar.scrollLeft <= 1;
+            const atEnd = tabsBar.scrollLeft + tabsBar.clientWidth >= tabsBar.scrollWidth - 1;
+            tabsBar.classList.toggle('at-start', atStart);
+            tabsBar.classList.toggle('at-end', atEnd);
+            if (tabsPrev) tabsPrev.classList.toggle('is-disabled', atStart);
+            if (tabsNext) tabsNext.classList.toggle('is-disabled', atEnd);
+        } else {
+            tabsBar.classList.remove('at-start', 'at-end');
+            if (tabsPrev) tabsPrev.classList.remove('is-disabled');
+            if (tabsNext) tabsNext.classList.remove('is-disabled');
+        }
+    }
+
+    /** 让当前激活的 tab 完整显示在可视区域内（不改变已切换内容） */
+    function scrollTabIntoView(tab) {
+        if (!tabsBar || !tab) return;
+        const barRect = tabsBar.getBoundingClientRect();
+        const tabRect = tab.getBoundingClientRect();
+        if (tabRect.left < barRect.left) {
+            tabsBar.scrollLeft -= (barRect.left - tabRect.left) + 8;
+        } else if (tabRect.right > barRect.right) {
+            tabsBar.scrollLeft += (tabRect.right - barRect.right) + 8;
+        }
+    }
+
+    /** 左右滚动按钮：滚动约一屏（留出边距） */
+    function scrollTabsBy(direction) {
+        if (!tabsBar) return;
+        const step = Math.max(120, Math.round(tabsBar.clientWidth * 0.75));
+        tabsBar.scrollLeft += direction * step;
+    }
+
+    // 鼠标滚轮在 tabs 栏上转为水平滚动（纵向滚轮 → 水平滚动，便于窄屏浏览被裁切的 tab）
+    let suppressClick = false;
+    if (tabsBar) {
+        tabsBar.addEventListener('scroll', function() { updateTabsOverflow(); }, { passive: true });
+
+        tabsBar.addEventListener('wheel', function(e) {
+            if (tabsBar.scrollWidth <= tabsBar.clientWidth + 1) return;
+            // 已能横向滚动时，把纵向滚轮增量也用于横向（Shift+滚轮或触控板横向天然可用）
+            const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+            if (delta === 0) return;
+            tabsBar.scrollLeft += delta;
+            e.preventDefault();
+        }, { passive: false });
+
+        // 鼠标按住拖动（桌面端没有触摸屏时的横向滑动入口），同时支持按住鼠标滚轮（中键）拖动
+        // 注意：mousedown 里不能 preventDefault()，否则浏览器原生拖拽会把 mouseup/click 派发给容器
+        // （而不是被按下的 tab），导致 tab 点击失效。文字选中改用 CSS 的 user-select:none 禁止。
+        let dragState = null;
+        tabsBar.addEventListener('mousedown', function(e) {
+            if (tabsBar.scrollWidth <= tabsBar.clientWidth + 1) return;
+            // 只响应左键或中键
+            if (e.button !== 0 && e.button !== 1) return;
+            dragState = { startX: e.clientX, startLeft: tabsBar.scrollLeft, moved: false, button: e.button };
+            if (e.button === 0) tabsBar.classList.add('is-dragging');
+        });
+        document.addEventListener('mousemove', function(e) {
+            if (!dragState) return;
+            const dx = e.clientX - dragState.startX;
+            if (Math.abs(dx) > 3) dragState.moved = true;
+            if (dragState.moved) {
+                tabsBar.scrollLeft = dragState.startLeft - dx;
+                if (dragState.button === 0) e.preventDefault();
+            }
+        });
+        document.addEventListener('mouseup', function() {
+            if (!dragState) return;
+            const wasDrag = dragState.moved;
+            if (dragState.button === 0) tabsBar.classList.remove('is-dragging');
+            dragState = null;
+            if (wasDrag) {
+                // 拖动过就把随后的 click 吞掉，避免误切换 tab（click 在 mouseup 后同一任务派发）
+                suppressClick = true;
+                setTimeout(function() { suppressClick = false; }, 0);
+            }
+        });
+
+        // 键盘左右切换时，被裁切的 tab 自动滚动到可视区
+        tabsBar.addEventListener('keydown', function(e) {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+            const list = Array.prototype.slice.call(tabs);
+            const idx = list.indexOf(document.activeElement);
+            if (idx < 0) return;
+            const next = list[e.key === 'ArrowRight' ? Math.min(idx + 1, list.length - 1) : Math.max(idx - 1, 0)];
+            if (!next) return;
+            e.preventDefault();
+            next.focus();
+            next.click();
+        });
+    }
+
+    // 左右滚动按钮
+    if (tabsPrev) tabsPrev.addEventListener('click', function(e) { e.stopPropagation(); scrollTabsBy(-1); });
+    if (tabsNext) tabsNext.addEventListener('click', function(e) { e.stopPropagation(); scrollTabsBy(1); });
+
+    // 标签切换（每个 tab 可键盘聚焦 + 点击后滚动到可视区）
+    tabs.forEach(function(tab, index) {
+        tab.setAttribute('tabindex', tab.classList.contains('active') ? '0' : '-1');
+        tab.addEventListener('click', function() {
+            if (suppressClick) return; // 拖拽横向滚动结束后不触发 tab 切换
+            const targetTab = this.dataset.tab;
+            tabs.forEach(function(t) {
+                t.classList.remove('active');
+                t.setAttribute('aria-selected', 'false');
+                t.setAttribute('tabindex', '-1');
+            });
+            this.classList.add('active');
+            this.setAttribute('aria-selected', 'true');
+            this.setAttribute('tabindex', '0');
+
+            contents.forEach(function(c) {
+                c.classList.toggle('active', c.dataset.content === targetTab);
+            });
+            // 切换 tab 后内容区回到顶部，并保证 tab 自身在可视区
+            const active = panel.querySelector('.trace-content.active');
+            if (active) active.scrollTop = 0;
+            scrollTabIntoView(this);
+        });
+    });
+
+    // 展开面板后计算一次溢出状态，并在窗口尺寸变化时更新
+    window.addEventListener('resize', function() { updateTabsOverflow(); scrollTabIntoView(panel.querySelector('.trace-tab.active')); });
+    updateTabsOverflow();
+
+    // JSON 展开/折叠（内联 onclick="toggleJson(this)" 与 map/函数共用）
     function toggleJson(arrowElement) {
         if (!arrowElement) return;
         var preElement = arrowElement.nextElementSibling;
         if (!preElement || !preElement.getAttribute) return;
 
-        // 优先读取 initJsonDisplay 写入的 data-original；Blade 面板未执行该初始化时
-        // 直接回退到 pre 的 textContent，确保手动点击仍可展开/收起。
         var originalJson = preElement.getAttribute('data-original');
         if (!originalJson) {
             originalJson = preElement.textContent ? preElement.textContent.trim() : '';
-            if (originalJson) {
-                preElement.setAttribute('data-original', originalJson);
-            }
+            if (originalJson) preElement.setAttribute('data-original', originalJson);
         }
         if (!originalJson) return;
 
@@ -751,60 +1121,47 @@
             arrowElement.setAttribute('aria-expanded', 'true');
         }
     }
-    // 兼容其他脚本/内联 onclick 通过全局访问
     window.toggleJson = toggleJson;
 
-    // 注意：json-arrow 的展开/折叠由元素自身的内联 onclick="toggleJson(this)" 处理
-    // （json-arrow 片段统一带该属性，heredoc 与 Blade 两种面板共用）。
-    // 这里不再重复委托处理，否则同一次点击会执行两次 toggle（展开后立刻被收起），
-    // 表现为“点击箭头无反应”。仅保留 SQL 分组切换的委托（SQL 分组 div 无内联 handler）。
+    // SQL 分组切换（仅保留委托；json-arrow 已有内联 onclick，避免双触发）
     panel.addEventListener('click', function(e) {
-        // SQL 分组切换
         var sqlHeader = e.target.closest('.sql-group-header');
         if (sqlHeader) {
             var sqlGroup = sqlHeader.closest('.sql-group');
-            if (sqlGroup) {
-                sqlGroup.classList.toggle('collapsed');
-            }
+            if (sqlGroup) sqlGroup.classList.toggle('collapsed');
         }
     });
-    
+
     // 监听父页面命令（iframe 隔离模式下使用）
     window.addEventListener('message', function(e) {
         if (!e.data || typeof e.data._trc !== 'string') return;
-        switch(e.data._trc) {
+        switch (e.data._trc) {
             case 'esc':
-                // 父页面发送的 ESC 命令：收起面板内容
-                if (panel) panel.style.display = 'none';
+            case 'collapsed':
+                closePanel();
                 break;
             case 'show':
-                // 父页面发送的显示命令：恢复面板
-                if (panel) panel.style.display = 'block';
+            case 'expanded':
+                openPanel();
                 break;
         }
     });
-    
+
     // 键盘快捷键（iframe 内聚焦时仍可响应）
     document.addEventListener('keydown', function(e) {
         if (e.key === 'Escape') {
-            if (panel && panel.style.display !== 'none') {
-                // 通知父页面隐藏整个 iframe，父页面会显示重开按钮
-                try { window.parent.postMessage({_trc:'esc'}, '*'); } catch(ex) {}
-                panel.style.display = 'none';
+            if (!panel.classList.contains('trace-panel-hidden')) {
+                closePanel();
             }
         }
-        
         // Ctrl+Shift+D 重新打开面板
         if (e.ctrlKey && e.shiftKey && (e.key === 'D' || e.key === 'd')) {
             e.preventDefault();
-            panel.style.display = 'block';
-            try { window.parent.postMessage({_trh: Math.max(document.body.scrollHeight, 50)}, '*'); } catch(ex) {}
+            openPanel();
         }
     });
-    
-    // 复制 JSON 值功能
-    // 注意：navigator.clipboard 仅在安全上下文（https / localhost）才存在；
-    // 在 http 站点或沙箱 iframe 中为 undefined，直接访问 writeText 会抛 TypeError。
+
+    // 复制 JSON 值功能（非安全上下文 navigator.clipboard 为 undefined，需回退 execCommand）
     panel.addEventListener('dblclick', function(e) {
         var jsonValue = e.target.closest('.json-string-content');
         if (!jsonValue) return;
@@ -812,7 +1169,6 @@
         if (!text) return;
 
         function copyFeedback() {
-            // 短暂视觉反馈
             jsonValue.style.backgroundColor = 'rgba(102, 126, 234, 0.2)';
             setTimeout(function() {
                 jsonValue.style.backgroundColor = '';
@@ -823,7 +1179,6 @@
             if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
                 navigator.clipboard.writeText(text).then(copyFeedback, function() {});
             } else {
-                // 回退：临时 textarea + execCommand('copy')（http 等非安全上下文）
                 var ta = document.createElement('textarea');
                 ta.value = text;
                 ta.setAttribute('readonly', '');
@@ -836,12 +1191,12 @@
             }
         } catch (ex) {}
     });
-    
+
     // 更新性能数据
     @if(isset($performance))
         const timeEl = document.getElementById('trace-time');
         const memoryEl = document.getElementById('trace-memory');
-        
+
         @if(isset($performance['time']))
             if (timeEl) timeEl.textContent = @json((string) $performance['time']);
         @endif
