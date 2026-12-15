@@ -445,7 +445,7 @@ trait TraceResponseTrait
                 $jsonString = $this->escapeHtml($this->safeJsonEncode($item));
                 $arrow = $this->renderDynamicFragment('json-arrow', [
                     '{{ $wrapperClass }}' => 'json-arrow-pre-wrapper',
-                    '{{ $titleAttr }}' => '',
+                    '{{{ $titleAttr }}}' => '',
                     '{{{ $json }}}' => $jsonString,
                 ]);
                 $html .= $arrow ?? "<div class=\"json-arrow-pre-wrapper\"><span class=\"json-arrow\" onclick=\"toggleJson(this)\" role=\"button\" tabindex=\"0\" aria-expanded=\"false\">▶</span><pre class=\"json\">{$jsonString}</pre></div>";
@@ -499,13 +499,13 @@ trait TraceResponseTrait
             $jsonString = $this->escapeHtml($this->safeJsonEncode($viewParams, JSON_PRETTY_PRINT));
             $contentHtml .= $this->renderDynamicFragment('json-arrow', [
                 '{{ $wrapperClass }}' => 'json-arrow-pre-wrapper json-arrow-pre-wrapper-inline',
-                '{{ $titleAttr }}' => ' title="展开查看视图参数"',
+                '{{{ $titleAttr }}}' => ' title="展开查看视图参数"',
                 '{{{ $json }}}' => $jsonString,
             ]) ?? '';
         } elseif ($paramCount > 0) {
             $contentHtml .= $this->renderDynamicFragment('json-arrow', [
                 '{{ $wrapperClass }}' => 'json-arrow-pre-wrapper json-arrow-pre-wrapper-inline',
-                '{{ $titleAttr }}' => ' title="展开查看视图参数"',
+                '{{{ $titleAttr }}}' => ' title="展开查看视图参数"',
                 '{{{ $json }}}' => '[]',
             ]) ?? '';
         }
@@ -863,7 +863,8 @@ trait TraceResponseTrait
         return $style . "\n"
             . '<iframe id="' . $iframeId . '" srcdoc="' . $srcdoc . '" '
             . 'style="position:fixed;bottom:0;right:0;left:auto;width:80px;z-index:2147483646;border:none;background:transparent;transition:width .25s ease,height .25s ease;height:20px;max-height:100vh;" '
-            . 'title="Trace Debug Panel" scrolling="no" frameborder="0" allowtransparency="true">'
+            . 'title="Trace Debug Panel" scrolling="no" frameborder="0" allowtransparency="true" '
+            . 'allow="clipboard-write">'
             . '</iframe>' . "\n"
             . $script;
     }

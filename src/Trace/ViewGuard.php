@@ -13,14 +13,12 @@ class ViewGuard
     /**
      * 允许访问的视图列表
      *
-     * trace::fatal / trace::emergency 为宿主可选的定制视图（ExceptionNotifyTrait 按
-     * `view->exists()` 探测后才渲染），列入白名单可避免宿主自定义后仍被 ViewGuard 拦截。
+     * 仅列出扩展包实际内置的公开视图；错误页视图白名单由 EnvHelper::resolveErrorView 统一决策，
+     * 只允许本包 trace::error / trace::errors.* 与 Laravel 自带错误视图（errors::*）。
      */
     private static array $allowedViews = [
         'trace::error',
         'trace::debug',
-        'trace::fatal',
-        'trace::emergency',
     ];
 
     /**

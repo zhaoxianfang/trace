@@ -39,43 +39,28 @@ trait ExceptionNotifyTrait
             $title = '系统错误';
         }
 
-        // 尝试使用 Blade 视图
+        // 尝试使用 Blade 视图（严格白名单：仅本包视图 trace::error / trace::errors.* 与
+        // Laravel 自带错误视图 errors::{code} / errors::{N}xx，不渲染任意第三方/Symfony 错误页）
         try {
             if (function_exists('view') && app()->bound('view')) {
                 $view = app('view');
-                
-                // 检查 fatal 视图是否存在
-                if ($view->exists('trace::fatal')) {
-                    $html = $view->make('trace::fatal', [
+                $resolvedView = class_exists(\zxf\Trace\Helpers\EnvHelper::class)
+                    ? \zxf\Trace\Helpers\EnvHelper::resolveErrorView($code)
+                    : ($view->exists('trace::error') ? 'trace::error' : null);
+
+                if ($resolvedView !== null) {
+                    $html = $view->make($resolvedView, [
                         'code' => $code,
+                        'title' => $title,
                         'message' => $message,
                         'debugInfo' => $debugInfo,
-                        'title' => $title,
-                    ])->render();
-                    
-                    echo $html;
-                    exit(1);
-                }
-            }
-        } catch (\Throwable $viewError) {
-            // 视图渲染失败，降级到通用视图
-        }
-
-        // 尝试使用 emergency 视图
-        try {
-            if (function_exists('view') && app()->bound('view')) {
-                $view = app('view');
-                if ($view->exists('trace::emergency')) {
-                    $html = $view->make('trace::emergency', [
-                        'code' => $code,
-                        'title' => $title,
-                        'message' => $message,
                         'emoji' => '💥',
                         'showDebug' => $isDebug,
                         'requestId' => $this->generateRequestId(),
                         'timestamp' => date('Y-m-d H:i:s'),
+                        'isDebug' => $isDebug,
                     ])->render();
-                    
+
                     echo $html;
                     exit(1);
                 }

@@ -199,6 +199,201 @@ class EnvHelper
     }
 
     /**
+     * 解析错误页视图（单一白名单入口）
+     *
+     * 错误页只允许渲染以下来源，杜绝 Symfony ErrorHandler / 第三方异常页 / 任意自定义视图：
+     * 1. 本包内置错误视图 `trace::error`（及宿主通过 vendor:publish --tag=trace-views 发布的
+     *    `trace::errors.*` 覆盖视图）
+     * 2. Laravel 自带错误视图 `errors::{code}` / `errors::{N}xx`——仅限宿主通过
+     *    `php artisan vendor:publish --tag=laravel-errors` 发布到 `resources/views/errors/` 的页面；
+     *    框架内置兜底目录（vendor/laravel/.../Exceptions/views）不纳入，避免绕开本包统一样式。
+     *
+     * 说明：
+     * - `{N}xx` 仅匹配 3 位状态码百位段兜底（如 404 → 4xx），与 Laravel Handler 的规则一致
+     * - 其余一切视图名（含 trace.fallback_handler.custom_error_view 中的任意外部视图）均不渲染
+     *
+     * 优先级：trace::errors.*（宿主覆盖）→ 宿主发布的 errors::{code} → errors::{N}xx → trace::error
+     *
+     * @param  int  $code  HTTP 状态码
+     * @param  string  $customView  宿主配置的自定义错误视图（仅允许 trace::errors.* 形式）
+     * @return string|null  可渲染的视图名；无匹配时返回 null，由调用方走内置兜底模板
+     */
+    public static function resolveErrorView(int $code, string $customView = ''): ?string
+    {
+        $candidates = [];
+        if ($customView !== '') {
+            $customView = ltrim($customView, ':');
+            // 仅允许本包错误视图命名空间（防范任意视图注入 / 第三方错误页）
+            if (str_starts_with($customView, 'trace::errors.')) {
+                $candidates[] = $customView;
+            }
+        }
+
+        // Laravel 发布错误视图（publish --tag=laravel-errors 后存在于 resources/views/errors/）
+        $candidates[] = 'errors::' . $code;
+        $generalCode = substr((string) $code, 0, 1) . 'xx';
+        $candidates[] = 'errors::' . $generalCode;
+
+        // 本包统一错误视图（最终候选，保证一定有本包页面可用）
+        $candidates[] = 'trace::error';
+
+        try {
+            if (! function_exists('view')) {
+                return null;
+            }
+            self::ensureTraceViewNamespace();
+            // Laravel 的 errors 命名空间只在 Handler::renderHttpException() 里通过
+            // RegisterErrorViewPaths 注册；Trace 接管异常渲染时不会走到那里，
+            // 这里复用框架原生类补注册（不重复造轮子），确保宿主发布的 errors::{code} 可被发现。
+            self::ensureLaravelErrorViewNamespace();
+
+            $view = view();
+
+            if (! is_object($view) || ! method_exists($view, 'exists')) {
+                return null;
+            }
+
+            foreach ($candidates as $viewName) {
+                if ($view->exists($viewName) && self::isErrorViewAllowed($viewName)) {
+                    return $viewName;
+                }
+            }
+        } catch (\Throwable) {
+            // 视图系统不可用，返回 null 让调用方走内置兜底模板
+        }
+
+        return null;
+    }
+
+    /**
+     * 判断候选错误视图是否在白名单内（防框架内置兜底目录 / 外部视图混入）
+     *
+     * - trace::error / trace::errors.* → 白名单（本包视图）
+     * - errors::{code} / errors::{N}xx → 仅当实际解析到的文件位于宿主 resources/views/errors/
+     *   （即通过 vendor:publish --tag=laravel-errors 发布）时才允许；
+     *   Laravel 框架内置的 vendor/laravel/.../Exceptions/views 不算“宿主发布”，要回退到本包 trace::error。
+     */
+    private static function isErrorViewAllowed(string $viewName): bool
+    {
+        if ($viewName === 'trace::error' || str_starts_with($viewName, 'trace::errors.')) {
+            return true;
+        }
+
+        if (! str_starts_with($viewName, 'errors::')) {
+            return false;
+        }
+
+        $resolved = self::resolveViewFilePath($viewName);
+        if ($resolved === null || $resolved === '') {
+            return false;
+        }
+
+        return self::isHostPublishedErrorView($resolved);
+    }
+
+    /**
+     * 取视图名对应的真实文件路径（不依赖内部缓存）
+     */
+    private static function resolveViewFilePath(string $viewName): ?string
+    {
+        try {
+            $view = view();
+            if (! is_object($view) || ! method_exists($view, 'getFinder')) {
+                return null;
+            }
+            $finder = $view->getFinder();
+            if (! is_object($finder) || ! method_exists($finder, 'find')) {
+                return null;
+            }
+            $path = $finder->find($viewName);
+            return is_string($path) ? $path : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * 判断文件是否属于“宿主发布的 Laravel 错误视图”（resources/views/errors/）
+     *
+     * 目录规则：位于某个 `<view.paths>/errors/` 目录之内，且不在框架 vendor 内置目录中。
+     */
+    private static function isHostPublishedErrorView(string $path): bool
+    {
+        $normalized = str_replace('\\', '/', $path);
+
+        // 框架内置错误视图目录（不可作为“宿主发布”使用）
+        $frameworkErrorDir = '/vendor/laravel/framework/src/Illuminate/Foundation/Exceptions/views/';
+        if (str_contains($normalized, $frameworkErrorDir)) {
+            return false;
+        }
+
+        // 宿主资源目录：config('view.paths') 中每个 path 下的 errors 子目录
+        try {
+            $paths = config('view.paths');
+            if (! is_array($paths)) {
+                $paths = [];
+            }
+            // 未配置 view.paths 时按资源路径安全推导
+            if ($paths === []) {
+                $resourceBase = function_exists('resource_path') ? (string) resource_path() : '';
+                if ($resourceBase !== '') {
+                    $paths[] = $resourceBase . '/views';
+                }
+            }
+            foreach ($paths as $base) {
+                if (! is_string($base) || $base === '') {
+                    continue;
+                }
+                $errorDir = rtrim(str_replace('\\', '/', $base), '/') . '/errors/';
+                if (str_starts_with($normalized, $errorDir)) {
+                    return true;
+                }
+            }
+        } catch (\Throwable) {
+            // 配置不可用时保守返回 false（安全回退到本包 trace::error）
+        }
+
+        return false;
+    }
+
+    /**
+     * 确保 Laravel 原生 errors 命名空间已注册（复用框架 RegisterErrorViewPaths）
+     *
+     * 等价于 `Handler::renderHttpException()` 内的调用：
+     * `errors::` 指向 config('view.paths') 各目录下的 errors 子目录 + 框架内置错误视图目录。
+     * 仅在尚未注册时补注册，避免覆盖宿主已自定义的 hints。
+     */
+    public static function ensureLaravelErrorViewNamespace(): void
+    {
+        try {
+            if (! function_exists('view')) {
+                return;
+            }
+            $view = view();
+            if (! is_object($view) || ! method_exists($view, 'getFinder')) {
+                return;
+            }
+            $finder = $view->getFinder();
+            if (! is_object($finder) || ! method_exists($finder, 'getHints')) {
+                return;
+            }
+            $hints = $finder->getHints();
+            if (isset($hints['errors'])) {
+                return;
+            }
+
+            $class = '\\Illuminate\\Foundation\\Exceptions\\RegisterErrorViewPaths';
+            if (class_exists($class)) {
+                // 该类的逻辑写在 __invoke() 中（与 Handler::registerErrorViewPaths 等价）：
+                // `(new RegisterErrorViewPaths)()` —— 仅 new 不会执行，必须函数式调用。
+                (new $class)();
+            }
+        } catch (\Throwable) {
+            // 注册失败不影响主流程（后续候选 trace::error 仍可用）
+        }
+    }
+
+    /**
      * 确保 trace 视图命名空间已注册到 Laravel 视图工厂（单一实现）
      *
      * 正常路径由 TraceServiceProvider::loadViewsFrom() 完成；仅当服务提供者尚未 boot

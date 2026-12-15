@@ -46,7 +46,11 @@ return [
         // 是否在响应中包含时间戳（当前错误页始终输出时间戳）
         'include_timestamp' => true,
 
-        // 自定义错误页面路径（留空使用默认模板）
+        // 自定义错误页面视图（留空使用默认模板）
+        // 安全白名单限制：仅允许本包 trace::errors.* 视图（如宿主通过 vendor:publish --tag=trace-views
+        // 发布后自定义的 trace::errors.unified），或留空走 Laravel 自带错误视图
+        //（errors::{code} / errors::{N}xx，由 php artisan vendor:publish --tag=laravel-errors 发布）。
+        // 任意其他视图名（含第三方 / Symfony ErrorHandler 错误页）一律被忽略，回退到本包 trace::error。
         'custom_error_view' => '',
 
         // 紧急日志配置

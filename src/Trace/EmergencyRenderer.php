@@ -352,7 +352,8 @@ class EmergencyRenderer
     /**
      * 尝试使用 Blade 视图渲染
      *
-     * 视图优先级：trace::error → trace::debug
+     * 视图白名单（单一入口 EnvHelper::resolveErrorView）：
+     * 本包 trace::error / trace::errors.* 与 Laravel 自带错误视图 errors::{code} / errors::{N}xx。
      *
      * @return bool 是否成功渲染
      */
@@ -380,12 +381,10 @@ class EmergencyRenderer
                 $viewData['exception'] = self::buildDebugException($errorInfo);
             }
 
-            // 按优先级尝试可用视图
-            foreach (['trace::error', 'trace::debug'] as $viewName) {
-                if ($view->exists($viewName)) {
-                    echo $view->make($viewName, $viewData)->render();
-                    return true;
-                }
+            $viewName = \zxf\Trace\Helpers\EnvHelper::resolveErrorView($code);
+            if ($viewName !== null) {
+                echo $view->make($viewName, $viewData)->render();
+                return true;
             }
 
             return false;
@@ -511,26 +510,24 @@ class EmergencyRenderer
         $safeMessage = htmlspecialchars($message, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $title = htmlspecialchars(self::getErrorTitle($code), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 
-        // 优先尝试使用 Blade 视图
+        // 优先尝试使用 Blade 视图（严格白名单：仅本包视图 + Laravel 自带错误视图）
         try {
             if (class_exists('\\zxf\\Trace\\Helpers\\EnvHelper')
                 && \zxf\Trace\Helpers\EnvHelper::ensureTraceViewNamespace()
             ) {
                 $view = app('view');
+                $resolvedView = \zxf\Trace\Helpers\EnvHelper::resolveErrorView($code);
 
-                // 优先尝试 error 视图，其次 debug 视图
-                foreach (['trace::error', 'trace::debug'] as $viewName) {
-                    if ($view->exists($viewName)) {
-                        echo $view->make($viewName, [
-                            'code' => $code,
-                            'title' => $title,
-                            'message' => $message,
-                            'requestId' => self::generateRequestId(),
-                            'timestamp' => date('Y-m-d H:i:s'),
-                            'isDebug' => \zxf\Trace\Helpers\EnvHelper::isDebug(),
-                        ])->render();
-                        return;
-                    }
+                if ($resolvedView !== null) {
+                    echo $view->make($resolvedView, [
+                        'code' => $code,
+                        'title' => $title,
+                        'message' => $message,
+                        'requestId' => self::generateRequestId(),
+                        'timestamp' => date('Y-m-d H:i:s'),
+                        'isDebug' => \zxf\Trace\Helpers\EnvHelper::isDebug(),
+                    ])->render();
+                    return;
                 }
             }
         } catch (\Throwable $e) {

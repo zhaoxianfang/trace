@@ -196,7 +196,14 @@ class TraceServiceProvider extends ServiceProvider
     }
 
     /**
-     * 检查是否已经配置了自定义异常处理器
+     * 检查是否已经配置了自定义异常处理器（即宿主自行指定了 ExceptionHandler 实现）
+     *
+     * 判定规则（按层级解包，避免被框架包装器误判）：
+     * - 已是 TraceExceptionHandler → 视为已注册（不需要再包装）
+     * - 是 Illuminate\Foundation\Exceptions\Handler 或其子类 → 框架默认，未自定义
+     * - 是 Collision 适配器（NunoMaduro\Collision\Adapters\Laravel\ExceptionHandler）等
+     *   仅转发到内部 Illuminate Handler 的“透明包装器” → 视为框架默认，仍应被 Trace 包装
+     * - 其余实现 ExceptionHandler 契约的类 → 宿主自定义处理器，尊重之
      *
      * @return bool
      */
@@ -216,12 +223,49 @@ class TraceServiceProvider extends ServiceProvider
                 return false;
             }
 
+            // 解包 Collision 等“透明包装器”：其内部 appExceptionHandler 仍是框架默认 Handler，
+            // 说明宿主并未自定义处理器（Laravel 13 默认启用 Collision 时会出现此情形）。
+            $inner = $this->unwrapExceptionHandler($currentHandler);
+            if ($inner !== null && $inner !== $currentHandler) {
+                if ($inner instanceof \zxf\Trace\TraceExceptionHandler) {
+                    return true;
+                }
+                if ($inner instanceof \Illuminate\Foundation\Exceptions\Handler) {
+                    return false;
+                }
+            }
+
             // 其他情况认为有自定义处理器
             return true;
         } catch (\Throwable $e) {
             // 如果无法获取异常处理器，认为没有自定义处理器
             return false;
         }
+    }
+
+    /**
+     * 解包透明异常处理器包装器（如 Collision 的 appExceptionHandler 属性）
+     *
+     * @param  object  $handler
+     * @return object|null 内部处理器；无法解包时返回 null
+     */
+    private function unwrapExceptionHandler(object $handler): ?object
+    {
+        try {
+            // Collision 适配器使用 $appExceptionHandler 字段保存真实处理器
+            if (property_exists($handler, 'appExceptionHandler')) {
+                $rp = new \ReflectionProperty($handler, 'appExceptionHandler');
+                $rp->setAccessible(true);
+                $inner = $rp->getValue($handler);
+                if (is_object($inner)) {
+                    return $inner;
+                }
+            }
+        } catch (\Throwable) {
+            // 反射失败时按无包装处理
+        }
+
+        return null;
     }
 
     /**

@@ -574,33 +574,27 @@ class FallbackExceptionHandler
     private static function renderWithBlade(string $message, int $code, Throwable $exception): mixed
     {
         try {
-            // 视图工厂可用 → 走 Laravel 视图渲染（Laravel 优先）
-            if (\zxf\Trace\Helpers\EnvHelper::ensureTraceViewNamespace()) {
-                $view = app('view');
+            // 错误页视图严格白名单（单一入口 EnvHelper::resolveErrorView）：
+            // 只允许本包 trace::error / trace::errors.* 与 Laravel 自带错误视图
+            // errors::{code} / errors::{N}xx（php artisan vendor:publish --tag=laravel-errors）。
+            $resolvedView = \zxf\Trace\Helpers\EnvHelper::resolveErrorView($code);
 
-                // 视图优先级：宿主自定义视图 → 包内置错误视图 → 包内置调试视图
-                $viewPriorities = [
-                    'trace::errors.unified',
-                    'trace::errors.error',
-                    'trace::errors.generic',
-                    'trace::error',
-                    'trace::debug',
-                ];
-                foreach ($viewPriorities as $viewName) {
-                    if ($view->exists($viewName)) {
-                        return response()->view($viewName, [
-                            'code' => $code,
-                            'message' => $message,
-                            'exception' => $exception,
-                            'isDebug' => \zxf\Trace\Helpers\EnvHelper::isDebug(),
-                            'requestId' => self::generateRequestId(),
-                            'timestamp' => date('Y-m-d H:i:s'),
-                        ], $code);
-                    }
+            if ($resolvedView !== null) {
+                try {
+                    return response()->view($resolvedView, [
+                        'code' => $code,
+                        'message' => $message,
+                        'exception' => $exception,
+                        'isDebug' => \zxf\Trace\Helpers\EnvHelper::isDebug(),
+                        'requestId' => self::generateRequestId(),
+                        'timestamp' => date('Y-m-d H:i:s'),
+                    ], $code);
+                } catch (Throwable $viewError) {
+                    EmergencyRenderer::logError($viewError, 'FallbackExceptionHandler::renderWithBlade');
                 }
             }
 
-            // 降级：Trace 的 respView（内部会按自定义视图 → 标准视图 → 内联兜底逐级回退）
+            // 降级：Trace 的 respView（内部同样遵循白名单，最终落到内置兜底模板）
             if (self::canUseTraceHandler()) {
                 return app('trace')->respView($message, $code);
             }
@@ -724,10 +718,10 @@ class FallbackExceptionHandler
         try {
             if (\zxf\Trace\Helpers\EnvHelper::ensureTraceViewNamespace()) {
                 $view = app('view');
+                $resolvedView = \zxf\Trace\Helpers\EnvHelper::resolveErrorView(500);
 
-                // 尝试使用 error 视图
-                if ($view->exists('trace::error')) {
-                    echo $view->make('trace::error', [
+                if ($resolvedView !== null) {
+                    echo $view->make($resolvedView, [
                         'code' => 500,
                         'title' => 'System Error',
                         'message' => $message,

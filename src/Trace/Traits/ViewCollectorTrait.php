@@ -77,6 +77,11 @@ trait ViewCollectorTrait
                         '__env', 'app', 'errors',
                     ]));
 
+                    // 对采集数据做安全瘦身：大对象/大数组仅保留摘要标记，
+                    // 避免导航菜单、整页 HTML 等 MB 级变量被每个嵌套视图重复采集
+                    // （曾导致调试面板体积膨胀到 20MB+，撑爆 128M memory_limit）。
+                    $filteredData = $this->sanitizeViewParams($filteredData);
+
                     $requestId = (string) $this->requestId;
 
                     // 单请求视图采集上限，防止视图大量嵌套时无限增长
@@ -97,6 +102,42 @@ trait ViewCollectorTrait
         } catch (\Throwable $e) {
             // 静默处理监听器注册错误
         }
+    }
+
+    /**
+     * 对视图参数做安全瘦身
+     *
+     * 调试面板只需要让开发者「看到参数的存在与摘要」，不需要把 MB 级数据
+     * 重复塞进每个嵌套视图的采集记录。规则：
+     * - 单个字符串超过 2KB：截断并追加省略标记；
+     * - 单个数组/对象序列化超过 8KB：保留键名清单与摘要标记；
+     * - 其它保留原样，方便小参数排查。
+     *
+     * @param  array  $data  视图参数
+     * @return array 瘦身后的参数
+     */
+    protected function sanitizeViewParams(array $data): array
+    {
+        $maxStringLength = 2048;
+        $maxArrayJsonBytes = 8192;
+
+        foreach ($data as $key => $value) {
+            if (is_string($value) && strlen($value) > $maxStringLength) {
+                $data[$key] = mb_substr($value, 0, $maxStringLength).'… [已截断，共 '.strlen($value).' 字节]';
+            } elseif (is_array($value) || is_object($value)) {
+                $encoded = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                if ($encoded !== false && strlen($encoded) > $maxArrayJsonBytes) {
+                    $keys = is_array($value) ? array_keys($value) : [];
+                    $data[$key] = [
+                        '__trace_truncated' => true,
+                        '__size_bytes' => strlen($encoded),
+                        '__keys' => array_slice(array_map('strval', $keys), 0, 30),
+                    ];
+                }
+            }
+        }
+
+        return $data;
     }
 
     /**

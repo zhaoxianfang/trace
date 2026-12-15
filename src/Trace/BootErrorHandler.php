@@ -136,11 +136,17 @@ class BootErrorHandler
                 'list' => $list,
             ];
 
-            if ($view->exists('trace::error')) {
+            // 错误页视图白名单（单一入口 EnvHelper::resolveErrorView）：
+            // 仅本包 trace::error / trace::errors.* 与 Laravel 自带错误视图（errors::{code} / errors::{N}xx），
+            // 不渲染任意第三方 / Symfony ErrorHandler 错误页。
+            if (class_exists(\zxf\Trace\Helpers\EnvHelper::class)) {
+                $resolvedView = \zxf\Trace\Helpers\EnvHelper::resolveErrorView($code);
+                if ($resolvedView !== null) {
+                    return (string) $view->make($resolvedView, $data)->render();
+                }
+            } elseif ($view->exists('trace::error')) {
+                // 类不可用（极端引导阶段）时的最小回退：仅本包视图
                 return (string) $view->make('trace::error', $data)->render();
-            }
-            if ($view->exists('trace::debug')) {
-                return (string) $view->make('trace::debug', $data)->render();
             }
         } catch (\Throwable) {
             // 视图渲染失败时由调用方回退模板

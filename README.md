@@ -362,6 +362,15 @@ A: 不会。堆栈/文件路径仅调试模式显示，生产环境只输出通�
 
 ## 更新日志
 
+### v1.2.5 — 错误页白名单与调试面板交互修复
+
+- **错误页来源严格白名单**（新增 `EnvHelper::resolveErrorView()` 单一入口）：只允许渲染本包视图 `trace::error`（及宿主 `vendor:publish --tag=trace-views` 发布的 `trace::errors.*` 覆盖视图）与宿主通过 `php artisan vendor:publish --tag=laravel-errors` 发布的 `errors::{code}` / `errors::{N}xx`（`resources/views/errors/`）。框架内置 `vendor/laravel/.../Exceptions/views` 兜底目录、任意自定义视图（含 `custom_error_view` 指向的外部视图）、Symfony `ErrorHandler` 错误页一律不渲染，逐级回退到本包内置深蓝兜底模板。
+- **统一接入白名单**：`respView()`、`TraceExceptionHandler`、`CustomExceptionHandler`、`FallbackExceptionHandler`、`EmergencyRenderer`、`BootErrorHandler`、`ExceptionNotifyTrait` 及 `debug()` 的错误页渲染全部走 `EnvHelper::resolveErrorView()`，删除分散的 `trace::fatal` / `trace::emergency` / `trace::errors.unified|error|generic` 等第三方候选。
+- **Laravel errors 命名空间自动注册**：`EnvHelper::ensureLaravelErrorViewNamespace()` 复用 `Illuminate\Foundation\Exceptions\RegisterErrorViewPaths`（正确调用 `__invoke()`，`new` 不会执行），使宿主发布的 `errors::` 视图在 Trace 接管渲染时也能被找到；并区分宿主发布的 `resources/views/errors/` 与框架内置目录，前者优先。
+- **修复 TraceExceptionHandler 未安装**：Laravel 13 默认启用 Collision 时，`hasCustomExceptionHandler()` 误把 `NunoMaduro\Collision\Adapters\Laravel\ExceptionHandler` 当作宿主自定义处理器，导致 Trace 从不包裹 ExceptionHandler，异常直接落到 Laravel 默认渲染（内部依赖 Symfony `HtmlErrorRenderer`）。改为解包透明包装器后识别内部 `Illuminate\Foundation\Exceptions\Handler`，正确安装 `TraceExceptionHandler`。
+- **修复展开/收起时报 `Cannot read properties of undefined (reading 'writeText')`**：`panel.blade.php` 双击复制在非安全上下文（http 站点 / 沙箱 iframe）下 `navigator.clipboard` 为 `undefined`。改为先检测 `navigator.clipboard && navigator.clipboard.writeText`，不可用时回退 textarea + `execCommand('copy')`；iframe 标签补充 `allow="clipboard-write"`。
+- **配置说明更新**：`config/trace.php` 中 `custom_error_view` 注明仅接受 `trace::errors.*` 白名单形式，其余视图名忽略。
+
 ### v1.2.4 — Laravel 优先 / DRY 精简与缺陷修复
 
 - **不再重复造轮子**：视图命名空间完全交由 `ServiceProvider::loadViewsFrom()`（内置 `resources/views/vendor/trace` 覆盖，删除手写 `prependNamespace`）；配置默认值交由 `mergeConfigFrom()`（宿主未发布 `config/trace.php` 也能读到默认值）；删除多余 `routes/trace.php`（`loadRoutesFrom` 与 `RouteServiceProvider` 重复注册，且资源路由不应挂 `web` 中间件组，改为 `throttle:60,1`）。

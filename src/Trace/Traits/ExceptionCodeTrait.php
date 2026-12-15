@@ -89,11 +89,13 @@ trait ExceptionCodeTrait
     /**
      * 展示错误异常给请求者( view )
      *
-     * 视图查找优先级：
-     * 1. 用户自定义视图 (config trace.fallback_handler.custom_error_view)
-     * 2. 应用标准错误视图 (resources/views/errors/{$code})
-     * 3. Trace 包统一错误视图 (trace::error)
-     * 4. 内置 HTML 模板（兜底）
+     * 视图查找严格白名单（单一入口 EnvHelper::resolveErrorView）：
+     * 1. 本包视图（trace::error / trace::errors.*）
+     * 2. Laravel 自带错误视图（php artisan vendor:publish --tag=laravel-errors 发布到
+     *    resources/views/errors/ 的 errors::{code} / errors::{N}xx）
+     * 3. 内置 HTML 模板（最终兜底）
+     *
+     * 不再渲染任意自定义视图 / 第三方错误页（如 Symfony ErrorHandler 错误页）。
      */
     public function respView($message = '出错啦!', $code = 500)
     {
@@ -109,8 +111,6 @@ trait ExceptionCodeTrait
                 return $this->renderInlineFallbackResponse($message, $code);
             }
 
-            $view = app('view');
-
             // 统一视图数据（所有视图共用，避免 3 处重复构造）
             $viewData = [
                 'code' => $code,
@@ -121,24 +121,21 @@ trait ExceptionCodeTrait
                 'timestamp' => $this->formatCurrentTime(),
             ];
 
-            // 视图查找优先级：
-            // 1. 用户自定义错误视图（trace.fallback_handler.custom_error_view）
-            // 2. 应用标准错误视图 resources/views/errors/{code}.blade.php 与 {N}xx.blade.php
-            // 3. Trace 包统一错误视图 trace::error
-            // 4. 内置模板兜底（renderInlineFallbackResponse → 深蓝科技风模板）
+            // 视图查找严格白名单（单一入口 EnvHelper::resolveErrorView）：
+            // 仅允许 ① 本包视图（trace::error / trace::errors.*） ② Laravel 自带错误视图
+            //（php artisan vendor:publish --tag=laravel-errors 发布的 errors::{code} / errors::{N}xx）。
+            // 不再渲染任意自定义视图，避免出现 Symfony ErrorHandler / 第三方异常页。
             $customView = \zxf\Trace\Helpers\EnvHelper::config('fallback_handler.custom_error_view');
-            $generalCode = substr((string) $code, 0, 1) . 'xx';
-            $candidates = [];
-            if (is_string($customView) && $customView !== '') {
-                $candidates[] = $customView;
-            }
-            $candidates[] = "errors/{$code}";
-            $candidates[] = "errors/{$generalCode}";
-            $candidates[] = 'trace::error';
+            $resolvedView = \zxf\Trace\Helpers\EnvHelper::resolveErrorView(
+                $code,
+                is_string($customView) ? $customView : ''
+            );
 
-            foreach ($candidates as $viewName) {
-                if ($view->exists($viewName)) {
-                    return response()->view($viewName, $viewData, $code);
+            if ($resolvedView !== null) {
+                try {
+                    return response()->view($resolvedView, $viewData, $code);
+                } catch (\Throwable) {
+                    // 视图渲染失败（模板语法错误等）→ 降级到内置兜底模板
                 }
             }
 
