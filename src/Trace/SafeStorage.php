@@ -21,40 +21,34 @@ class SafeStorage
     {
         try {
             $dir = dirname($path);
-            if (!is_dir($dir)) {
-                // 使用错误抑制符防止警告，并检查结果
-                if (!@mkdir($dir, 0755, true) && !is_dir($dir)) {
-                    EmergencyRenderer::logError("Failed to create directory: {$dir}", 'SafeStorage::filePut');
-                    return false;
-                }
+            if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) {
+                EmergencyRenderer::logError("Failed to create directory: {$dir}", 'SafeStorage::filePut');
+                return false;
             }
-            
-            // 检查目录是否可写
+
             if (!is_writable($dir)) {
                 EmergencyRenderer::logError("Directory not writable: {$dir}", 'SafeStorage::filePut');
                 return false;
             }
-            
-            // 写入文件，使用临时文件+重命名策略确保原子性
+
             // 使用 tempnam 生成防碰撞的临时文件名，避免高并发下 uniqid 碰撞导致互相覆盖
             $tempFile = tempnam($dir, 'trace_');
             if ($tempFile === false) {
                 EmergencyRenderer::logError("Failed to create temp file in: {$dir}", 'SafeStorage::filePut');
                 return false;
             }
-            $result = @file_put_contents($tempFile, $content, LOCK_EX);
-            
-            if ($result === false) {
+
+            if (@file_put_contents($tempFile, $content, LOCK_EX) === false) {
                 @unlink($tempFile);
                 return false;
             }
-            
-            // 重命名为目标文件
+
+            // 重命名为目标文件（临时文件与目标文件需在同一目录，保证原子性）
             if (!@rename($tempFile, $path)) {
                 @unlink($tempFile);
                 return false;
             }
-            
+
             return true;
         } catch (Throwable $e) {
             EmergencyRenderer::logError($e, 'SafeStorage::filePut');

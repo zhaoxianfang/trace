@@ -69,7 +69,7 @@ class RouteFileAnalyzer
                 }
             }
         } catch (\Throwable $e) {
-            if (config('app.debug', false)) {
+            if (\zxf\Trace\Helpers\EnvHelper::isDebug()) {
                 error_log('[Trace] Route file analysis error: ' . $e->getMessage());
             }
         }
@@ -131,7 +131,7 @@ class RouteFileAnalyzer
         }
 
         // 3. 配置中指定的额外路径
-        $extraPaths = config('trace.route_paths', []);
+        $extraPaths = \zxf\Trace\Helpers\EnvHelper::config('route_paths', []);
         foreach ((array) $extraPaths as $path) {
             $absPath = str_starts_with($path, '/') ? $path : $basePath . '/' . ltrim($path, '/');
             if (is_dir($absPath)) {

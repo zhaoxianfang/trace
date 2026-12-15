@@ -2,7 +2,6 @@
 
 namespace zxf\Trace\Traits;
 
-use Exception;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
@@ -30,11 +29,20 @@ trait TraceResponseTrait
     protected function getEditorConfig(): string
     {
         if (self::$editorConfig === null) {
-            $editor = (string) (config('trace.editor') ?? 'phpstorm');
+            $editor = (string) \zxf\Trace\Helpers\EnvHelper::config('editor', 'phpstorm');
             $editor = trim($editor);
+            // 协议白名单：禁止 javascript:/data: 等危险协议注入 href
             self::$editorConfig = preg_match('/^[a-zA-Z][a-zA-Z0-9+.-]*$/', $editor) ? $editor : 'phpstorm';
         }
         return self::$editorConfig;
+    }
+
+    /**
+     * 路径相对化（容错封装：base_path() 依赖已启动的容器，在测试/引导阶段可能不可用）
+     */
+    protected function relativePath(string $path): string
+    {
+        return \zxf\Trace\Helpers\EnvHelper::relativePath($path);
     }
 
     /**
@@ -48,8 +56,7 @@ trait TraceResponseTrait
     protected function generateEditorLink(string $file, int $line, ?string $displayText = null): string
     {
         $editor = $this->getEditorConfig();
-        $basePath = function_exists('base_path') ? (string) (base_path() ?: '') : '';
-        $relative = $basePath !== '' ? str_replace($basePath, '', $file) : $file;
+        $relative = $this->relativePath($file);
         $fileName = $this->escapeHtml($displayText ?? $relative);
         $safeEditor = $this->escapeHtml($editor);
         $safeUrl = $this->escapeHtml($editor . '://open?file=' . rawurlencode($file) . '&line=' . $line);
@@ -241,7 +248,13 @@ trait TraceResponseTrait
             $activeClass = $key < 1 ? 'active' : '';
             $isSelected = $key < 1 ? 'true' : 'false';
             $safeName = $this->escapeHtml($name);
-            $tabHeaders .= "<div class='tabs-item {$activeClass}' data-tab='tab{$tabKey}' tabindex='0' role='tab' aria-selected='{$isSelected}'>{$safeName}</div>";
+            $header = $this->renderDynamicFragment('tab-header', [
+                '{{ $activeClass }}' => $activeClass,
+                '{{ $tabKey }}' => (string) $tabKey,
+                '{{ $isSelected }}' => $isSelected,
+                '{{ $safeName }}' => $safeName,
+            ]);
+            $tabHeaders .= $header ?? "<div class='tabs-item {$activeClass}' data-tab='tab{$tabKey}' tabindex='0' role='tab' aria-selected='{$isSelected}'>{$safeName}</div>";
         }
 
         // 构建 Tab 内容
@@ -271,28 +284,30 @@ trait TraceResponseTrait
                 $contentItems = "<ul>{$contentItems}</ul>";
             }
 
-            $tabContents .= "<div id=\"tab{$tabKey}\" class=\"tabs-content {$active}\" role=\"tabpanel\" aria-labelledby=\"tab{$tabKey}\">{$contentItems}</div>";
+            $tabContent = $this->renderDynamicFragment('tab-content', [
+                '{{ $tabKey }}' => (string) $tabKey,
+                '{{ $active }}' => $active,
+                '{{{ $contentItems }}}' => $contentItems,
+            ]);
+            $tabContents .= $tabContent ?? "<div id=\"tab{$tabKey}\" class=\"tabs-content {$active}\" role=\"tabpanel\" aria-labelledby=\"tab{$tabKey}\">{$contentItems}</div>";
         }
 
         // Logo base64 图片
         $logoBase64 = 'iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAAAXNSR0IArs4c6QAAAcBJREFUOE/F1MtKAlEYB/DvaI1OlJIuhBYKFbSzi9lKcIJadnkIoQeoTYvw0mu0laBlPYAOQUG2cFGEQdioQXbTUcsy9cQZm+HkXBRcdEAGjt/8zn/OzHcQ9DEwH4qQMhQ8kK5GAxn9iRMhDsw4DBi4Th2K9kI1QTXUvaw+rAI7j4fDvR5NL7ECSqlMOKEJ2WcAxIz2GgiSgBEvb4UE5g8DHGsdizgdE8Huu7B3B4CAZOROAAnHf0rE50pauCnA7N75vLTLMohwJ52VtfEExp51APeadqpfOHuV40vFshTCF0tJlgokkzb/dnF0atOlt49NsdDIHu3mag+303KNIch6t8BsnwTLECNaXIt2+aZW6b7+ep2sm0fGHU9ncfh8EZQ1+wLlaqb9VawIwjCB5LmBwGb1sY4/zCy9Bf8LMp5VYNwrSqCBExKJvBQCkysNiplTIL/uYfhS6GICmpxLb9W7rEMLkr49DMmF/dSy8h3KQD4eiCCk7uNGrZ0uFZpzOr0X9cUulGNNdTiQNoQ2cDSsBdKp6IV0z0M6LQ0SqGXCUX/0MqmV2PCAlfo8Hoh8v7c2yvlm2QiS8Z6gXj/rzf8AmFQQJJO/2LAAAAAASUVORK5CYII=';
 
-        return <<<HTML
-<div id="trace-tools-box">
-    <div class="trace-logo">
-        <img src="data:image/png;base64,{$logoBase64}" alt="Logo" style="height: 18px;" class="logo">
-        <span class="title">Trace</span>
-    </div>
-    <div class="tabs-container">
-        <div class="tabs-header">
-            <img src="data:image/png;base64,{$logoBase64}" alt="Logo" class="tabs-logo-small">
-            <div class="tabs-menu">{$tabHeaders}</div>
-            <div class="tabs-close" title="关闭调试面板 (ESC)">×</div>
-        </div>
-        {$tabContents}
-    </div>
-</div>
-HTML;
+        $template = $this->getAssetContent('views/partials/dynamic-panel.blade.php');
+        if ($template !== '') {
+            return strtr($template, [
+                '{{ $logoBase64 }}' => $this->escapeHtml($logoBase64),
+                '{{{ $tabHeaders }}}' => $tabHeaders,
+                '{{{ $tabContents }}}' => $tabContents,
+            ]);
+        }
+
+        return '<div id="trace-tools-box"><div class="trace-logo"><img src="data:image/png;base64,'
+            . $this->escapeHtml($logoBase64) . '" alt="Logo" class="logo"><span class="title">Trace</span></div>'
+            . '<div class="tabs-container"><div class="tabs-header"><div class="tabs-menu">' . $tabHeaders
+            . '</div><div class="tabs-close">×</div></div>' . $tabContents . '</div></div>';
     }
 
     /**
@@ -339,6 +354,15 @@ HTML;
             $filePath = $item['file_path'] ?? '';
             $line = (int)($item['line'] ?? 1);
             $labelClass = isset($item['label_class']) ? ' ' . $item['label_class'] : '';
+            $tpl = $this->getAssetContent('views/partials/dynamic/file-link.blade.php');
+            if ($tpl !== '') {
+                return strtr($tpl, [
+                    '{{ $labelClass }}' => $labelClass,
+                    '{{ $label }}' => $label,
+                    '{{{ $link }}}' => $this->generateEditorLink($filePath, $line, $displayText),
+                ]);
+            }
+
             $html = '';
             if ($label) {
                 $html .= "<span class='json-label{$labelClass}'>{$label}</span>";
@@ -354,7 +378,14 @@ HTML;
         if (is_array($item) && isset($item['is_empty_tips']) && $item['is_empty_tips']) {
             $message = $this->escapeHtml($item['message'] ?? '');
             $tips = $this->escapeHtml($item['tips'] ?? '');
-            $tipsHtml = $tips ? "<div style='color: #718096; font-size: 12px; margin-top: 6px;'>{$tips}</div>" : '';
+            $tipsHtml = $tips ? $this->renderDynamicFragment('tips-block', ['{{ $tips }}' => $tips]) : '';
+            $rendered = $this->renderDynamicFragment('empty-tips', [
+                '{{ $message }}' => $message,
+                '{{{ $tipsHtml }}}' => $tipsHtml,
+            ]);
+            if ($rendered !== null) {
+                return $rendered;
+            }
             return "<div style='text-align: center; padding: 40px 20px;'><div style='color: #a0aec0; font-size: 14px; margin-bottom: 4px;'>{$message}</div>{$tipsHtml}</div>";
         }
 
@@ -370,8 +401,11 @@ HTML;
             $content = $item['content'];
             // 如果包含错误行代码高亮，添加样式
             if (is_string($content) && str_contains($content, 'error-line-code')) {
-                $html .= "<pre style='background:#1e1e2e;color:#cdd6f4;padding:15px;border-radius:6px;overflow-x:auto;font-family:Consolas,Monaco,Courier New,monospace;font-size:13px;line-height:1.6;margin:5px 0;'>{$content}</pre>";
-                return $html;
+                $rendered = $this->renderDynamicFragment('code-raw', [
+                    '{{ $key }}' => is_string($key) && $key !== '0' ? $this->escapeHtml($key) : '',
+                    '{{{ $content }}}' => $content,
+                ]);
+                return $rendered ?? $html . "<pre style='background:#1e1e2e;color:#cdd6f4;padding:15px;border-radius:6px;overflow-x:auto;font-family:Consolas,Monaco,Courier New,monospace;font-size:13px;line-height:1.6;margin:5px 0;'>{$content}</pre>";
             }
             $html .= $content;
             return $html;
@@ -408,8 +442,13 @@ HTML;
         } else {
             $diffKeys = array_diff(array_keys($item), ['label', 'right', 'has_html', 'message', 'tips', 'raw_html', 'content', 'is_empty_tips']);
             if (!empty($diffKeys)) {
-                $jsonString = $this->escapeHtml(json_encode($item, JSON_UNESCAPED_UNICODE));
-                $html .= "<div class=\"json-arrow-pre-wrapper\"><span class=\"json-arrow\" onclick=\"toggleJson(this)\" role=\"button\" tabindex=\"0\" aria-expanded=\"false\">▶</span><pre class=\"json\">{$jsonString}</pre></div>";
+                $jsonString = $this->escapeHtml($this->safeJsonEncode($item));
+                $arrow = $this->renderDynamicFragment('json-arrow', [
+                    '{{ $wrapperClass }}' => 'json-arrow-pre-wrapper',
+                    '{{ $titleAttr }}' => '',
+                    '{{{ $json }}}' => $jsonString,
+                ]);
+                $html .= $arrow ?? "<div class=\"json-arrow-pre-wrapper\"><span class=\"json-arrow\" onclick=\"toggleJson(this)\" role=\"button\" tabindex=\"0\" aria-expanded=\"false\">▶</span><pre class=\"json\">{$jsonString}</pre></div>";
             } elseif (empty($item)) {
                 $html .= "<span class='json-string-content'>[]</span>";
             }
@@ -423,7 +462,8 @@ HTML;
 
         // 统一包入弹性行容器：保证 label + right（无 json-string-content 中间列的通用项，
         // 如未分组的 SQL 条目）在任意渲染模式下右侧徽标都能贴右（margin-left:auto 依赖弹性父容器）。
-        return '<div class="trace-item-row">' . $html . '</div>';
+        $row = $this->renderDynamicFragment('item-row', ['{{{ $html }}}' => $html]);
+        return $row ?? '<div class="trace-item-row">' . $html . '</div>';
     }
 
     /**
@@ -457,15 +497,17 @@ HTML;
         // 参数展开箭头内嵌在内容区域内，与文件路径保持同一行
         if ($paramCount > 0 && !empty($viewParams)) {
             $jsonString = $this->escapeHtml($this->safeJsonEncode($viewParams, JSON_PRETTY_PRINT));
-            $contentHtml .= '<span class="json-arrow-pre-wrapper json-arrow-pre-wrapper-inline">';
-            $contentHtml .= '<span class="json-arrow" onclick="toggleJson(this)" role="button" tabindex="0" aria-expanded="false" title="展开查看视图参数">▶</span>';
-            $contentHtml .= '<pre class="json">' . $jsonString . '</pre>';
-            $contentHtml .= '</span>';
+            $contentHtml .= $this->renderDynamicFragment('json-arrow', [
+                '{{ $wrapperClass }}' => 'json-arrow-pre-wrapper json-arrow-pre-wrapper-inline',
+                '{{ $titleAttr }}' => ' title="展开查看视图参数"',
+                '{{{ $json }}}' => $jsonString,
+            ]) ?? '';
         } elseif ($paramCount > 0) {
-            $contentHtml .= '<span class="json-arrow-pre-wrapper json-arrow-pre-wrapper-inline">';
-            $contentHtml .= '<span class="json-arrow" onclick="toggleJson(this)" role="button" tabindex="0" aria-expanded="false" title="展开查看视图参数">▶</span>';
-            $contentHtml .= '<pre class="json">[]</pre>';
-            $contentHtml .= '</span>';
+            $contentHtml .= $this->renderDynamicFragment('json-arrow', [
+                '{{ $wrapperClass }}' => 'json-arrow-pre-wrapper json-arrow-pre-wrapper-inline',
+                '{{ $titleAttr }}' => ' title="展开查看视图参数"',
+                '{{{ $json }}}' => '[]',
+            ]) ?? '';
         }
 
         $html .= "<span class='json-string-content' style='font-size:12px;display:flex;align-items:flex-start;gap:6px;flex-wrap:wrap;'>" . $contentHtml . "</span>";
@@ -504,7 +546,7 @@ HTML;
         // 中间：文件路径 IDE 链接 + 模型 ID
         $centerHtml = '';
         if (!empty($filePath)) {
-            $relativePath = trim(str_replace(base_path() ?: '', '', $filePath), '/');
+            $relativePath = $this->relativePath((string) $filePath);
             $centerHtml .= $this->generateEditorLink($filePath, 1, $relativePath);
         }
         $centerHtml .= ' <span style="color:#8b949e;font-size:11px;">#' . $modelId . '</span>';
@@ -570,18 +612,20 @@ HTML;
             $sqlItems .= "<li><span class=\"json-label\">{$sql}</span><span class=\"json-right\">{$time}</span></li>";
         }
 
-        return <<<SQL
-<div class="sql-group {$groupClass} {$collapsed}">
-    <div class="sql-group-header">
-        <div class="sql-group-title">
-            <span>{$groupName}</span>
-            <span class="sql-group-count">{$sqlCount}条</span>
-        </div>
-        <span class="sql-group-toggle">▼</span>
-    </div>
-    <ul class="sql-group-content">{$sqlItems}</ul>
-</div>
-SQL;
+        $template = $this->getAssetContent('views/partials/dynamic-sql-group.blade.php');
+        if ($template !== '') {
+            return strtr($template, [
+                '{{ $groupClass }}' => $groupClass,
+                '{{ $collapsed }}' => $collapsed,
+                '{{ $groupName }}' => $groupName,
+                '{{ $sqlCount }}' => (string) $sqlCount,
+                '{{{ $sqlItems }}}' => $sqlItems,
+            ]);
+        }
+
+        return '<div class="sql-group ' . $groupClass . ' ' . $collapsed . '"><div class="sql-group-header">'
+            . '<div class="sql-group-title"><span>' . $groupName . '</span><span class="sql-group-count">' . $sqlCount
+            . '条</span></div><span class="sql-group-toggle">▼</span></div><ul class="sql-group-content">' . $sqlItems . '</ul></div>';
     }
 
     /**
@@ -673,8 +717,7 @@ SQL;
      */
     protected function safeJsonEncode(mixed $value, int $flags = 0): string
     {
-        $encoded = json_encode($value, $flags | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
-        return $encoded === false ? '[]' : $encoded;
+        return \zxf\Trace\Helpers\JsonRenderer::encode($value, $flags);
     }
 
     /**
@@ -736,7 +779,8 @@ SQL;
 
         $traceContent = $this->output($response);
 
-        if (empty($traceContent)) {
+        // 空字符串 / '0' 均视为无内容（严格判断，避免 "0" 被 empty 误判）
+        if (! is_string($traceContent) || trim($traceContent) === '') {
             return $response;
         }
 
@@ -802,12 +846,9 @@ SQL;
 
         if (! $isBlade) {
             // Heredoc 面板 (trace-tools-box)：需读取并内联 CSS/JS 资源文件
-            $css = $this->getAssetContent('trace.css');
-            $js = $this->getAssetContent('trace.js');
-            $css = str_ireplace('</style', '<\\/style', $css);
-            $js = str_ireplace('</script', '<\\/script', $js);
-            $panelContent = str_ireplace('</script', '<\\/script', $panelContent);
-            $bodyContent = "<style>{$css}</style>\n{$panelContent}\n<script>{$js}</script>";
+            $bodyContent = $this->wrapInlineStyle($this->getAssetContent('trace.css')) . "\n"
+                . str_ireplace('</script', '<\\/script', $panelContent) . "\n"
+                . $this->wrapInlineScript($this->getAssetContent('trace.js'));
         } else {
             // Blade 面板 (trace-debug-panel)：样式与脚本已内联在模板输出中
             $bodyContent = $panelContent;
@@ -872,61 +913,8 @@ SQL;
      */
     protected function getIframeHeightReporter(): string
     {
-        $script = <<<'JS'
-<script>
-(function() {
-    'use strict';
-    function reportHeight() {
-        var h = Math.max(
-            document.body.scrollHeight || 0,
-            document.documentElement.scrollHeight || 0,
-            document.body.offsetHeight || 0,
-            document.documentElement.offsetHeight || 0
-        );
-        if (h < 1) h = 1;
-        try { window.parent.postMessage({_trh:h}, '*'); } catch(e) {}
-    }
-    // 延迟多次报告，确保内容完全渲染
-    setTimeout(reportHeight, 30);
-    setTimeout(reportHeight, 150);
-    setTimeout(reportHeight, 500);
-    // 监听 DOM 变化自动上报
-    var observer = new MutationObserver(function() { setTimeout(reportHeight, 30); });
-    observer.observe(document.body, {
-        childList: true, subtree: true, attributes: true,
-        attributeFilter: ['class', 'style', 'hidden']
-    });
-    // 监听父页面命令
-    window.addEventListener('message', function(e) {
-        if (!e.data || typeof e.data._trc !== 'string') return;
-        var d = document;
-        var panel = d.getElementById('trace-debug-panel');
-        var container = d.querySelector('#trace-tools-box .tabs-container');
-        var logo = d.querySelector('#trace-tools-box .trace-logo');
-        switch(e.data._trc) {
-            case 'esc':
-                // trace-debug-panel: 隐藏面板
-                if (panel) { panel.style.display = 'none'; }
-                // trace-tools-box: 收起 tabs，显示 logo
-                if (container) { container.classList.remove('visible'); }
-                if (logo) { logo.classList.remove('hidden'); }
-                setTimeout(reportHeight, 200);
-                break;
-            case 'show':
-                // trace-debug-panel: 显示面板
-                if (panel) { panel.style.display = 'block'; }
-                // trace-tools-box: 展开 tabs，隐藏 logo
-                if (container) { container.classList.add('visible'); }
-                if (logo) { logo.classList.add('hidden'); }
-                setTimeout(reportHeight, 200);
-                break;
-        }
-    });
-})();
-</script>
-JS;
-
-        return str_ireplace('</script', '<\\/script', $script);
+        $js = $this->getAssetContent('iframe-reporter.js');
+        return $this->wrapInlineScript($js);
     }
 
     /**
@@ -937,30 +925,9 @@ JS;
      */
     protected function getParentIframeStyle(string $iframeId): string
     {
-        return <<<CSS
-<style>
-#{$iframeId} {
-    position: fixed !important;
-    bottom: 0 !important;
-    /* left/right/width/height 由 JS 动态控制，禁止 !important 以免覆盖 JS 内联样式 */
-    right: 0;
-    left: auto;
-    width: 80px;
-    height: 20px;
-    z-index: 2147483646 !important;
-    border: none !important;
-    background: transparent !important;
-    /* 禁用 CSS transition：transition 会导致 iframe 尺寸变化延迟 250ms，
-       与 iframe 内 MutationObserver 的 reportHeight() 产生竞态条件，
-       使得 _trh 消息在过渡中拿到旧尺寸，错误地触发 re-expand。 */
-    transition: none !important;
-    max-height: 100vh !important;
-    display: block !important;
-    margin: 0 !important;
-    padding: 0 !important;
-}
-</style>
-CSS;
+        $escapedId = preg_replace('/[^a-zA-Z0-9_-]/', '', $iframeId) ?? '';
+        $css = str_replace('__IFRAME_ID__', $escapedId, $this->getAssetContent('parent-iframe.css'));
+        return $this->wrapInlineStyle($css);
     }
 
     /**
@@ -977,170 +944,51 @@ CSS;
     protected function getParentIframeScript(string $iframeId): string
     {
         $escapedId = preg_replace('/[^a-zA-Z0-9_-]/', '', $iframeId) ?? '';
-        $script = <<<JS
-<script>
-(function() {
-    'use strict';
-    var iframe = document.getElementById('{$escapedId}');
-    if (!iframe) return;
-
-    // 展开态尺寸常量
-    var EXPANDED_WIDTH = '100vw';
-    var EXPANDED_HEIGHT = 320; // px，固定高度，内容区自行滚动
-    var COLLAPSED_WIDTH = '80px';
-    var COLLAPSED_HEIGHT = 20;
-
-    // 冷却期状态：折叠后短时间内 _trh 消息不可靠（iframe 视口还在收缩），
-    // 阻止 _trh 误触 re-expand，并在冷却结束后根据最后收到的 _trh 值决定是否需要展开
-    var collapseCooldown = false;
-    var cooldownTimer = null;
-    var pendingTrh = null; // 冷却期内最后收到的 _trh 高度值
-
-    // 设置 iframe 为展开态（全宽面板，固定 320px 高度）
-    function setExpanded() {
-        iframe.style.left = '0';
-        iframe.style.right = 'auto';
-        iframe.style.width = EXPANDED_WIDTH;
-        iframe.style.height = EXPANDED_HEIGHT + 'px';
-        iframe.style.pointerEvents = 'auto';
-        iframe.style.display = 'block';
+        $js = str_replace('__IFRAME_ID__', $escapedId, $this->getAssetContent('parent-iframe.js'));
+        return $this->wrapInlineScript($js);
     }
 
-    // 设置 iframe 为折叠态（右下角 logo），完整恢复初始样式
-    function setCollapsed() {
-        iframe.style.left = 'auto';
-        iframe.style.right = '0';
-        iframe.style.width = COLLAPSED_WIDTH;
-        iframe.style.height = COLLAPSED_HEIGHT + 'px';
-        iframe.style.pointerEvents = 'auto';
-        // 将 display 重置为空字符串，让 CSS 中 display: block !important 生效，
-        // 避免 Ctrl+Shift+D 等历史操作遗留的 inline display 值干扰布局
-        iframe.style.display = '';
+    /**
+     * 渲染 views/partials/dynamic/ 下的小片段模板
+     *
+     * 片段使用简单 strtr 占位替换（不是 Blade 编译）：调用方直接传入占位键即可。
+     * 模板不存在时返回 null，由调用方走内联回退。
+     *
+     * @param  string  $name  片段名（不带 .blade.php）
+     * @param  array<string, string>  $replacements  占位键 => 已处理后的值
+     */
+    protected function renderDynamicFragment(string $name, array $replacements): ?string
+    {
+        $template = $this->getAssetContent('views/partials/dynamic/' . $name . '.blade.php');
+        if ($template === '') {
+            return null;
+        }
+
+        return strtr($template, $replacements);
     }
 
-    // 启动折叠冷却期
-    function startCollapseCooldown() {
-        collapseCooldown = true;
-        pendingTrh = null;
-        if (cooldownTimer) clearTimeout(cooldownTimer);
-        cooldownTimer = setTimeout(function() {
-            collapseCooldown = false;
-            cooldownTimer = null;
-            // 冷却结束：若期间收到展开高度请求（h > 50），则执行展开
-            if (pendingTrh !== null && pendingTrh > 50) {
-                setExpanded();
-            }
-            pendingTrh = null;
-        }, 400);
+    /**
+     * 包装内联 <script> 标签（集中处理 </script> 防御与空内容）
+     */
+    protected function wrapInlineScript(string $js): string
+    {
+        if ($js === '') {
+            return '';
+        }
+
+        return "<script>\n" . str_ireplace('</script', '<\\/script', $js) . "\n</script>";
     }
 
-    // 接收 iframe 消息（高度上报 + 命令）
-    window.addEventListener('message', function(e) {
-        if (!e.data) return;
-        // 高度上报：仅用于判断折叠/展开状态切换，不动态调整尺寸
-        if (typeof e.data._trh === 'number') {
-            if (!iframe || !document.body.contains(iframe)) return;
-            var h = Math.max(e.data._trh, 1);
-            if (collapseCooldown) {
-                // 冷却期内只记录最新高度，不执行任何尺寸操作
-                pendingTrh = h;
-                return;
-            }
-            if (iframe.style.display !== 'none') {
-                if (h > 50) {
-                    setExpanded();
-                } else {
-                    setCollapsed();
-                }
-            }
+    /**
+     * 包装内联 <style> 标签（集中处理 </style> 防御与空内容）
+     */
+    protected function wrapInlineStyle(string $css): string
+    {
+        if ($css === '') {
+            return '';
         }
-        // iframe 内的 ESC 命令 → 隐藏 iframe
-        if (e.data._trc === 'esc' && iframe.style.display !== 'none') {
-            iframe.style.display = 'none';
-            iframe.style.height = '0px';
-            iframe.style.pointerEvents = 'none';
-            showReopenBtn();
-        }
-        // iframe 内的折叠命令（trace-tools-box 关闭按钮/ESC）→ 折叠 iframe 到右下角
-        if (e.data._trc === 'collapsed' && iframe.style.display !== 'none') {
-            setCollapsed();
-            startCollapseCooldown();
-        }
-    });
 
-    // 全局键盘快捷键
-    function handleKeydown(e) {
-        if (!iframe || !document.body.contains(iframe)) {
-            document.removeEventListener('keydown', handleKeydown);
-            return;
-        }
-        // ESC: 隐藏面板
-        if (e.key === 'Escape') {
-            if (iframe.style.display !== 'none') {
-                iframe.style.display = 'none';
-                iframe.style.height = '0px';
-                iframe.style.pointerEvents = 'none';
-                showReopenBtn();
-                try { iframe.contentWindow.postMessage({_trc:'esc'}, '*'); } catch(ex) {}
-            }
-        }
-        // Ctrl+Shift+D: 重新打开（展开态）
-        if (e.ctrlKey && e.shiftKey && (e.key === 'D' || e.key === 'd')) {
-            e.preventDefault();
-            iframe.style.display = 'block';
-            setExpanded();
-            hideReopenBtn();
-            try { iframe.contentWindow.postMessage({_trc:'show'}, '*'); } catch(ex) {}
-        }
-    }
-    document.addEventListener('keydown', handleKeydown);
-
-    // 浮动重开按钮
-    var reopenBtn = null;
-    function showReopenBtn() {
-        if (reopenBtn) return;
-        reopenBtn = document.createElement('div');
-        reopenBtn.id = 'trace-reopen-btn';
-        reopenBtn.innerHTML = '&#x1F4CA;';
-        reopenBtn.title = '打开 Trace 调试面板 (Ctrl+Shift+D)';
-        var s = reopenBtn.style;
-        s.position = 'fixed';
-        s.bottom = '10px';
-        s.right = '10px';
-        s.zIndex = '2147483647';
-        s.width = '40px';
-        s.height = '40px';
-        s.borderRadius = '20px';
-        s.background = 'linear-gradient(135deg, #667eea, #764ba2)';
-        s.color = '#fff';
-        s.fontSize = '20px';
-        s.display = 'flex';
-        s.alignItems = 'center';
-        s.justifyContent = 'center';
-        s.cursor = 'pointer';
-        s.boxShadow = '0 4px 15px rgba(102,126,234,.3)';
-        s.border = 'none';
-        s.userSelect = 'none';
-        s.transition = 'transform .2s';
-        reopenBtn.addEventListener('click', function() {
-            iframe.style.display = 'block';
-            setExpanded();
-            hideReopenBtn();
-            try { iframe.contentWindow.postMessage({_trc:'show'}, '*'); } catch(ex) {}
-        });
-        reopenBtn.addEventListener('mouseenter', function() { this.style.transform = 'scale(1.1)'; });
-        reopenBtn.addEventListener('mouseleave', function() { this.style.transform = 'scale(1)'; });
-        document.body.appendChild(reopenBtn);
-    }
-    function hideReopenBtn() {
-        if (reopenBtn) { reopenBtn.remove(); reopenBtn = null; }
-    }
-})();
-</script>
-JS;
-
-        // 防止脚本内容中出现 </script> 提前截断 HTML 文档
-        return str_ireplace('</script', '<\\/script', $script);
+        return "<style>\n" . str_ireplace('</style', '<\\/style', $css) . "\n</style>";
     }
 
     /**
@@ -1151,29 +999,19 @@ JS;
      */
     protected function getAssetContent(string $filename): string
     {
-        // 基于当前文件位置推导包根目录
-        // __DIR__ = src/Trace/Traits/ → 上溯三级到包根
-        if ($filename === '' || basename($filename) !== $filename || str_contains($filename, '..')) {
+        // 统一经由 TemplateRenderer 解析（带目录穿越校验，已兼容纯文件名 → Resources/{ext}/）
+        if ($filename === '' || ! class_exists(\zxf\Trace\Helpers\TemplateRenderer::class)) {
             return '';
         }
 
-        $basePath = dirname(__DIR__, 3);
-        $subDir = pathinfo($filename, PATHINFO_EXTENSION); // 'css' or 'js'
-        $filePath = $basePath . '/src/Resources/' . $subDir . '/' . $filename;
-
-        if (file_exists($filePath) && is_file($filePath)) {
-            $content = @file_get_contents($filePath);
-            return $content !== false ? $content : '';
+        $resolved = \zxf\Trace\Helpers\TemplateRenderer::resolve($filename);
+        if ($resolved === null) {
+            return '';
         }
 
-        // 备选：直接在 Resources 根目录查找
-        $altPath = $basePath . '/src/Resources/' . ltrim($filename, '/');
-        if (file_exists($altPath) && is_file($altPath)) {
-            $content = @file_get_contents($altPath);
-            return $content !== false ? $content : '';
-        }
+        $content = @file_get_contents($resolved);
 
-        return '';
+        return $content === false ? '' : $content;
     }
 
     /**
@@ -1188,7 +1026,7 @@ JS;
      */
     protected function logTraceError(string $message, ?\Throwable $e = null): void
     {
-        if (!config('app.debug', false)) {
+        if (!\zxf\Trace\Helpers\EnvHelper::isDebug()) {
             return;
         }
         try {

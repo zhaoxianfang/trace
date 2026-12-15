@@ -1,0 +1,1 @@
+<span class="{{ $wrapperClass }}"><span class="json-arrow" onclick="toggleJson(this)" role="button" tabindex="0" aria-expanded="false"{{{ $titleAttr }}}>▶</span><pre class="json">{{{ $json }}}</pre></span>

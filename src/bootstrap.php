@@ -15,9 +15,11 @@ $_trace_child = false;
 /* ── 立即抑制 PHP 默认错误显示 ── */
 // Trace 包会全面接管错误显示；关闭 PHP 默认输出可防止 deprecated/notice
 // 等错误与 Trace 渲染页面重叠污染。保留 error_log 记录供排查。
-$_trace_orig_display_errors = ini_get('display_errors');
-$_trace_orig_error_reporting = error_reporting();
-@ini_set('display_errors', '0');
+// 注意：CLI/artisan/PHPUnit 下不得关闭 display_errors，否则测试断言与命令行报错被吞，
+// 仅 Web 环境才抑制（与下方"CLI 不接管 error/exception handler"保持一致）。
+if (PHP_SAPI !== 'cli') {
+  @ini_set('display_errors', '0');
+}
 
 /* ── 工具函数 ── */
 function _t_clean(): void {
@@ -181,55 +183,56 @@ function _t_render_body(int $code, string $badge, string $msg, string $sug = '',
     return;
   }
 
-  // ★ HTTP 模式：HTML
+  // ★ HTTP 模式：HTML（深蓝科技风，与 yoc resources/views/errors/error.html 同风格）
   if(!headers_sent()){http_response_code($code);header('Content-Type:text/html;charset=utf-8');}
-  $b=htmlspecialchars($badge,ENT_QUOTES|ENT_HTML5,'UTF-8');
-  $m=htmlspecialchars($msg,ENT_QUOTES|ENT_HTML5,'UTF-8');
-  $s=htmlspecialchars($sug,ENT_QUOTES|ENT_HTML5,'UTF-8');
-  $isD=_t_dbg();
-  $detail='';
-  if($isD) $detail='<div class="d"><strong>文件：</strong>'.htmlspecialchars($file,ENT_QUOTES|ENT_HTML5,'UTF-8').':'.$line.'<br><strong>内存：</strong>'.htmlspecialchars(_t_mem(),ENT_QUOTES|ENT_HTML5,'UTF-8').'<br><strong>PHP：</strong>'.PHP_VERSION.'</div>';
-  $sugHtml=$s?'<div class="sg">💡 '.$s.'</div>':'';
-  $cu = $_ENV['TRACE_CONTACT_URL'] ?? $_SERVER['TRACE_CONTACT_URL'] ?? '';
-  $contactBtn = '';
-  if (!empty($cu)) {
-    $cuSafe = htmlspecialchars($cu, ENT_QUOTES|ENT_HTML5, 'UTF-8');
-    $contactBtn = '<a href="'.$cuSafe.'" class="b2" target="_blank"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>联系我们</a>';
+
+  // 模板文件位于 src/Resources/views/errors/fallback.html，优先委托 ErrorPageRenderer/TemplateRenderer；
+  // 类未加载（Composer autoload 尚未介入的极端场景）时由 ErrorPageRenderer 内部读模板，仍不可读才落到下方极简兜底。
+  // 首页链接：优先 trace.home_url 配置（单个配置入口），未配置时再回退环境变量 TRACE_HOME_URL
+  $homeUrl = '/';
+  if (class_exists('\\zxf\\Trace\\Helpers\\EnvHelper')) {
+    $homeUrl = \zxf\Trace\Helpers\EnvHelper::homeUrl();
+  } else {
+    $configuredHome = $_ENV['TRACE_HOME_URL'] ?? $_SERVER['TRACE_HOME_URL'] ?? '';
+    if (is_string($configuredHome) && $configuredHome !== '' && (str_starts_with($configuredHome, '/') || preg_match('#^https?://#i', $configuredHome))) {
+      $homeUrl = $configuredHome;
+    }
   }
-  echo '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>'.$b.' - '.$code.'</title><style>
-*{margin:0;padding:0;box-sizing:border-box}
-body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:linear-gradient(135deg,#0f0c29,#302b63,#24243e);background-size:400% 400%;animation:bg 15s ease infinite;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
-@keyframes bg{0%{background-position:0 50%}25%{background-position:100% 0}50%{background-position:100% 100%}75%{background-position:0 100%}100%{background-position:0 50%}}
-.c{background:rgba(255,255,255,0.06);backdrop-filter:blur(24px);border-radius:28px;border:1px solid rgba(255,255,255,0.1);box-shadow:0 30px 80px rgba(0,0,0,0.5);max-width:680px;width:100%;padding:40px 35px;text-align:center;animation:en .7s cubic-bezier(.16,1,.3,1)}
-@keyframes en{from{opacity:0;transform:translateY(40px) scale(.95)}to{opacity:1;transform:translateY(0) scale(1)}}
-.cc,.sg,.d,.t,.b,.b2{all:unset}
-.s{font-size:80px;font-weight:800;line-height:1;margin-bottom:6px;background:linear-gradient(135deg,#fa709a,#fee140);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text;animation:pl 3s ease-in-out infinite}
-@keyframes pl{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.85;transform:scale(.96)}}
-.g{display:inline-block;padding:4px 14px;border-radius:20px;font-size:11px;font-weight:600;letter-spacing:.5px;margin-bottom:12px;background:rgba(102,126,234,0.2);color:#7f9cf5;border:1px solid rgba(102,126,234,0.3)}
-h1{font-size:22px;color:#fff;margin-bottom:10px;font-weight:700}
-.p{font-size:14px;color:rgba(255,255,255,.7);margin-bottom:20px;line-height:1.7}
-.sg{font-size:13px;color:#68d391;background:rgba(104,211,145,.08);padding:12px 16px;margin-bottom:15px;text-align:left;border-left:3px solid #68d391;white-space:pre-line;line-height:1.6}
-.d{font-size:12px;color:rgba(255,255,255,.4);margin-bottom:15px;padding:10px 14px;background:rgba(0,0,0,.25);border-radius:12px;text-align:left;line-height:1.7}
-.d strong{color:rgba(255,255,255,.5)}
-.ac{display:flex;gap:10px;justify-content:center;flex-wrap:nowrap;padding:4px 0}
-.b,.b2{display:inline-flex;padding:12px 28px;border-radius:14px;text-decoration:none;font-size:14px;font-weight:600;transition:all .3s;cursor:pointer;align-items:center;gap:8px;white-space:nowrap}
-.b{background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;box-shadow:0 4px 20px rgba(102,126,234,.4)}
-.b:hover{transform:translateY(-3px);box-shadow:0 8px 30px rgba(102,126,234,.55)}
-.b2{background:rgba(255,255,255,.08);color:rgba(255,255,255,.7);border:1px solid rgba(255,255,255,.1)}
-.b2:hover{background:rgba(255,255,255,.14);transform:translateY(-2px)}
-.tip{margin-top:16px;font-size:12px;color:rgba(255,255,255,.3)}
-.tip a{color:#7f9cf5;text-decoration:none;transition:color .3s}
-.tip a:hover{color:#a78bfa}
-.t{margin-top:16px;font-size:11px;color:rgba(255,255,255,.25)}
-</style></head><body><div class="c">
-<div class="s">'.$code.'</div>
-<div class="g">'.$b.'</div>
-<h1>系统错误</h1>
-<p class="p">'.$m.'</p>'.$sugHtml.$detail.'
-<div class="ac"><a href="/" class="b">返回首页</a>'.$contactBtn.'</div>
-<div class="tip">技术支持：<a href="https://yoc.cn" target="_blank" rel="noopener">yoc.cn</a></div>
-<div class="t">ID: '.htmlspecialchars($_trace_id ?? '',ENT_QUOTES|ENT_HTML5,'UTF-8').' | '.date('Y-m-d H:i:s').'</div>
-</div></body></html>';
+
+  if (class_exists('\\zxf\\Trace\\Helpers\\ErrorPageRenderer')) {
+    $isDCls = _t_dbg();
+    $detailCls = '';
+    if ($isDCls) {
+      $detailCls = '<div class="d"><strong>文件：</strong>' . htmlspecialchars($file, ENT_QUOTES | ENT_HTML5 | ENT_SUBSTITUTE, 'UTF-8') . ':' . (int) $line
+        . '<br><strong>内存：</strong>' . htmlspecialchars(_t_mem(), ENT_QUOTES | ENT_HTML5 | ENT_SUBSTITUTE, 'UTF-8')
+        . '<br><strong>PHP：</strong>' . PHP_VERSION . '</div>';
+    }
+    // 联系我们链接：优先 trace.contact_url 配置（单一配置入口），未配置时再回退环境变量 TRACE_CONTACT_URL
+    if (class_exists('\\zxf\\Trace\\Helpers\\EnvHelper')) {
+      $cuCls = (string) \zxf\Trace\Helpers\EnvHelper::config('contact_url', '');
+    } else {
+      $cuCls = $_ENV['TRACE_CONTACT_URL'] ?? $_SERVER['TRACE_CONTACT_URL'] ?? '';
+    }
+    $contactCls = '';
+    if (is_string($cuCls) && $cuCls !== '' && preg_match('#^(https?://|mailto:|tel:/+)#i', $cuCls)) {
+      $contactCls = '<a href="' . htmlspecialchars($cuCls, ENT_QUOTES | ENT_HTML5 | ENT_SUBSTITUTE, 'UTF-8') . '" class="btn btn-ghost" target="_blank" rel="noopener">联系我们</a>';
+    }
+    $sugCls = $sug !== '' ? '<div class="sg">💡 ' . htmlspecialchars($sug, ENT_QUOTES | ENT_HTML5 | ENT_SUBSTITUTE, 'UTF-8') . '</div>' : '';
+    $htmlCls = \zxf\Trace\Helpers\ErrorPageRenderer::fallback(
+      ['safeTitle' => $badge, 'safeMessage' => $msg, 'safeHomeUrl' => $homeUrl, 'code' => $code, 'isDebugFlag' => $isDCls ? '1' : '0'],
+      ['suggestion' => $sugCls, 'detail' => $detailCls, 'contact' => $contactCls, 'traceId' => htmlspecialchars((string) ($_trace_id ?? ''), ENT_QUOTES | ENT_HTML5 | ENT_SUBSTITUTE, 'UTF-8'), 'timestamp' => date('Y-m-d H:i:s')]
+    );
+    if ($htmlCls !== null && $htmlCls !== '') {
+      echo $htmlCls;
+      return;
+    }
+  }
+
+  // 回退：极简 HTML（模板文件不可读时的最后手段）
+  $esc = static fn (string $v): string => htmlspecialchars($v, ENT_QUOTES | ENT_HTML5 | ENT_SUBSTITUTE, 'UTF-8');
+  echo '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>' . $esc($badge) . ' - ' . $code
+    . '</title></head><body style="background:#0b1a2b;color:#e0f0ff;text-align:center;padding:60px;font-family:system-ui,sans-serif">'
+    . '<h1>' . $code . '</h1><p>' . $esc($msg) . '</p></body></html>';
 }
 
 /* ═══ 错误处理器 ═══

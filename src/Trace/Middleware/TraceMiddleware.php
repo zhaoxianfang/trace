@@ -56,7 +56,7 @@ class TraceMiddleware
         self::$configLoaded = true;
 
         try {
-            $configured = config('trace.limits.max_tracked_requests');
+            $configured = \zxf\Trace\Helpers\EnvHelper::config('limits.max_tracked_requests');
             if (is_int($configured) && $configured > 0) {
                 self::$maxTrackedRequests = $configured;
             }
@@ -189,11 +189,10 @@ class TraceMiddleware
             return false;
         }
 
-        // 检查是否为 AJAX 请求或期望 JSON 的请求
-        // 这类请求通常不需要 HTML 注入
-        // 注意：$request->ajax() 在 Laravel 11+ 中已被移除，
-        // 使用 method_exists 兼容旧版本，避免抛 BadMethodCallException
-        $isAjax = (method_exists($request, 'ajax') && $request->ajax()) || $request->expectsJson();
+        // 检查是否为 AJAX 请求或期望 JSON 的请求（这类请求通常不需要 HTML 注入）
+        // Request::expectsJson() 在 Laravel 11+ 已内含 X-Requested-With 判定，
+        // Request::ajax() 在 Laravel 13 仍可用；为兼容旧版 Request 实现，保留 method_exists 判断。
+        $isAjax = $request->expectsJson() || (method_exists($request, 'ajax') && $request->ajax());
         if ($isAjax) {
             return false;
         }

@@ -3,7 +3,6 @@
 namespace zxf\Trace;
 
 use Illuminate\Contracts\Debug\ExceptionHandler;
-use ParseError;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
 use zxf\Trace\EmergencyRenderer;
@@ -33,11 +32,6 @@ class TraceExceptionHandler implements ExceptionHandler
 
     protected static array $requestExceptionHashes = [];
 
-    /**
-     * 标记是否已经注册全局异常监听
-     */
-    private static bool $globalListenerRegistered = false;
-
     public function __construct(ExceptionHandler $handler)
     {
         $this->handler = $handler;
@@ -45,7 +39,7 @@ class TraceExceptionHandler implements ExceptionHandler
         // 从配置读取已报告异常的最大条目数，未配置时回退到默认值 100
         // （防止常驻进程下 reportedHashes 无限累积导致 OOM）
         try {
-            $configured = config('trace.limits.max_reported_exceptions');
+            $configured = \zxf\Trace\Helpers\EnvHelper::config('limits.max_reported_exceptions');
             if (is_numeric($configured) && (int) $configured > 0) {
                 $this->maxReportedExceptions = (int) $configured;
             }
@@ -277,7 +271,14 @@ class TraceExceptionHandler implements ExceptionHandler
                 return $moduleResponse;
             }
 
-            // 3. 根据请求类型和调试模式渲染响应
+            // 3. Laravel 语义异常交由框架处理器渲染（保持 ValidationException 422、
+            //    ModelNotFoundException 404、AuthenticationException 重定向、AuthorizationException 403
+            //    等 Laravel 11+ 原生行为，不重复造轮子）
+            if ($this->shouldDeferToLaravelHandler($e, $request)) {
+                return $this->handler->render($request, $e);
+            }
+
+            // 4. 根据请求类型和调试模式渲染响应
             return $this->renderByContext($request, $e);
 
         } catch (Throwable $renderError) {
@@ -295,19 +296,44 @@ class TraceExceptionHandler implements ExceptionHandler
     }
 
     /**
-     * 安全解析异常对应的 HTTP 状态码
+     * 安全解析异常对应的 HTTP 状态码（委托 ErrorCatalog 单一映射）
      */
     protected function resolveHttpStatus(Throwable $e): int
     {
-        $status = $this->trace->normalizeHttpCode($this->trace::$code ?? 500);
-        if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
-            $httpStatus = (int) $e->getStatusCode();
-            if ($httpStatus >= 100 && $httpStatus <= 599) {
-                $status = $httpStatus;
-            }
+        return \zxf\Trace\ErrorCatalog::statusForException($e, (int) ($this->trace::$code ?? 500));
+    }
+
+    /**
+     * 是否将该异常交还 Laravel 原生处理器渲染
+     *
+     * 必须让位的异常类别（若 Trace 接管会破坏框架契约与前端依赖的协议字段）：
+     * - ValidationException：422 + `errors` / `message` 结构，Inertia / Livewire / FormRequest 强依赖
+     * - AuthenticationException：重定向到登录路由或 401 JSON `{message}`，`redirectTo` 由 App 决定
+     * - AuthenticationException / AccessDeniedHttpException 等 HttpException：
+     *   abort() / `$this->authorize()` 抛出的语义异常，Laravel Handler 会走 `renderable` 与
+     *   `dontReport` 逻辑（如 AuthorizationException 403 JSON）
+     */
+    protected function shouldDeferToLaravelHandler(Throwable $e, $request): bool
+    {
+        // 仅当处理器确实具备 render 能力时才让位
+        if (! method_exists($this->handler, 'render')) {
+            return false;
         }
 
-        return $status;
+        // Laravel 语义异常（统一的 `Illuminate\Contracts` 约定）
+        if ($e instanceof \Illuminate\Validation\ValidationException
+            || $e instanceof \Illuminate\Auth\AuthenticationException
+            || $e instanceof \Illuminate\Auth\Access\AuthorizationException
+        ) {
+            return true;
+        }
+
+        // 所有 Symfony HTTP 异常（404/403/405/419/429 等）
+        if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
+            return true;
+        }
+
+        return false;
     }
 
     /**
@@ -315,11 +341,7 @@ class TraceExceptionHandler implements ExceptionHandler
      */
     protected function isDebugConfig(): bool
     {
-        try {
-            return (bool) config('app.debug', false);
-        } catch (\Throwable) {
-            return false;
-        }
+        return \zxf\Trace\Helpers\EnvHelper::isDebug();
     }
 
     /**
@@ -336,7 +358,7 @@ class TraceExceptionHandler implements ExceptionHandler
                 return $result;
             }
         } catch (Throwable $err) {
-            if (config('app.debug', false)) {
+            if (\zxf\Trace\Helpers\EnvHelper::isDebug()) {
                 error_log('[Trace] Callback error: ' . $err->getMessage());
             }
         }
@@ -360,7 +382,7 @@ class TraceExceptionHandler implements ExceptionHandler
                 }
             }
         } catch (Throwable $err) {
-            if (config('app.debug', false)) {
+            if (\zxf\Trace\Helpers\EnvHelper::isDebug()) {
                 error_log('[Trace] Module handler error: ' . $err->getMessage());
             }
         }
@@ -403,28 +425,13 @@ class TraceExceptionHandler implements ExceptionHandler
 
     /**
      * 判断请求是否应按 JSON/API 方式响应错误
+     *
+     * 委托 Handle::isApiOrJsonRequest() 单一实现，与 CustomExceptionHandler /
+     * FallbackExceptionHandler 保持完全一致。
      */
     protected function isApiOrJsonRequest($request, Throwable $e): bool
     {
-        if ($e instanceof \Illuminate\Validation\ValidationException) {
-            return true;
-        }
-        if ($e instanceof \Illuminate\Auth\AuthenticationException) {
-            return true;
-        }
-        if (is_object($request)) {
-            if (method_exists($request, 'expectsJson') && $request->expectsJson()) {
-                return true;
-            }
-            if (method_exists($request, 'is') && $request->is('api/*')) {
-                return true;
-            }
-            if (method_exists($request, 'isMethod') && ! $request->isMethod('get')) {
-                return true;
-            }
-        }
-
-        return false;
+        return $this->trace->isApiOrJsonRequest($request, $e);
     }
 
     public function shouldReport(Throwable $e): bool
@@ -494,20 +501,6 @@ class TraceExceptionHandler implements ExceptionHandler
     protected function afterReport(Throwable $e): void
     {
         // 可以在这里添加报告后的额外处理逻辑
-    }
-
-    /**
-     * 处理跟踪信息
-     */
-    protected function pringTrace($request, \Symfony\Component\HttpFoundation\Response $response): \Symfony\Component\HttpFoundation\Response
-    {
-        if ($this->lastException instanceof ParseError) {
-            set_protected_attr($response, 'exception', $this->lastException);
-
-            return $this->trace->renderTraceStyleAndScript($request, $response);
-        }
-
-        return $response;
     }
 
     /**

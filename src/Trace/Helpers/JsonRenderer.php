@@ -12,6 +12,22 @@ namespace zxf\Trace\Helpers;
 class JsonRenderer
 {
     /**
+     * 安全 JSON 编码（统一入口）
+     *
+     * 始终附加 UNESCAPED_UNICODE | INVALID_UTF8_SUBSTITUTE | PARTIAL_OUTPUT_ON_ERROR 标志，
+     * 编码失败（理论上不会）回退为 `'[]'`，保证返回值永远是合法 JSON 字符串。
+     */
+    public static function encode(mixed $value, int $flags = 0): string
+    {
+        $encoded = json_encode(
+            $value,
+            $flags | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR
+        );
+
+        return $encoded === false ? '[]' : $encoded;
+    }
+
+    /**
      * 渲染 JSON 节点
      *
      * @param mixed $data JSON 数据

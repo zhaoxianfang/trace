@@ -56,11 +56,6 @@ class InfiniteLoopGuard
     private static ?int $obFloor = null;
 
     /**
-     * 上一次执行的启动标记（用于区分“长驻进程”与“当前请求”的时间基准）
-     */
-    private static ?string $processToken = null;
-
-    /**
      * 初始化防护器
      */
     public static function init(): void
@@ -204,38 +199,32 @@ class InfiniteLoopGuard
     }
 
     /**
-     * 获取最小化的错误 HTML
+     * 获取最小化的错误 HTML（深蓝科技风，与 yoc error.html 同风格，静态无动画）
+     *
+     * 模板位于 Resources/views/errors/loop-guard.html。
      */
     private static function getMinimalErrorHtml(int $code, string $message): string
     {
+        if ($code < 100 || $code > 599) {
+            $code = 500;
+        }
+        $renderer = \zxf\Trace\Helpers\ErrorPageRenderer::class;
+
+        if (class_exists($renderer)) {
+            $html = $renderer::loopGuard([
+                'safeMessage' => $message,
+                'code' => $code,
+            ]);
+            if (is_string($html) && $html !== '') {
+                return $html;
+            }
+        }
+
         $safeMessage = htmlspecialchars($message, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 
-        return <<<HTML
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{$safeMessage}</title>
-    <style>
-        body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:linear-gradient(135deg,#667eea,#764ba2);min-height:100vh;display:flex;align-items:center;justify-content:center;margin:0}
-        .container{background:#fff;border-radius:20px;padding:40px;text-align:center;max-width:400px;box-shadow:0 20px 60px rgba(0,0,0,0.3)}
-        .code{font-size:72px;font-weight:bold;color:#e53e3e;margin-bottom:10px}
-        .title{font-size:24px;color:#333;margin-bottom:15px}
-        .message{color:#666;margin-bottom:20px}
-        a{background:#667eea;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;display:inline-block}
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="code">{$code}</div>
-        <h1 class="title">{$safeMessage}</h1>
-        <p class="message">请稍后重试或联系管理员</p>
-        <a href="/">返回首页</a>
-    </div>
-</body>
-</html>
-HTML;
+        return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>' . $safeMessage
+            . '</title></head><body style="background:#0b1a2b;color:#e0f0ff;text-align:center;padding:60px">'
+            . '<h1>' . $code . '</h1><p>' . $safeMessage . '</p></body></html>';
     }
 
     /**
@@ -286,24 +275,7 @@ HTML;
      */
     private static function getMemoryLimitBytes(): int
     {
-        $limit = ini_get('memory_limit');
-        if ($limit === '-1') {
-            return -1; // 无限制
-        }
-
-        $limit = trim((string) $limit);
-        if ($limit === '') {
-            return -1; // 无法解析，视为无限制
-        }
-        $last = strtolower($limit[strlen($limit) - 1]);
-        $value = (int) $limit;
-
-        return match ($last) {
-            'g' => $value * 1024 * 1024 * 1024,
-            'm' => $value * 1024 * 1024,
-            'k' => $value * 1024,
-            default => $value > 0 ? $value : -1,
-        };
+        return \zxf\Trace\Helpers\EnvHelper::memoryLimitBytes();
     }
 
     /**

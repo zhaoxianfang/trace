@@ -122,7 +122,7 @@ html,body{height:100%}
       <div class="ch"><div class="ct"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>Debug Details</div></div>
       <div class="ls">
         @forelse($list ?? [] as $i => $it)
-        @php $it = is_array($it) ? $it : ['type' => 'string', 'label' => (string) $i, 'value' => $it]; $t=(string)($it['type']??'s');$l=(string)($it['label']??'Unknown');$v=$it['value']??''; $safeEd = preg_match('/^[a-zA-Z][a-zA-Z0-9+.-]*$/', (string) config('trace.editor','phpstorm')) ? (string) config('trace.editor','phpstorm') : 'phpstorm'; @endphp
+        @php $it = is_array($it) ? $it : ['type' => 'string', 'label' => (string) $i, 'value' => $it]; $t=(string)($it['type']??'s');$l=(string)($it['label']??'Unknown');$v=$it['value']??''; $safeEd = preg_match('/^[a-zA-Z][a-zA-Z0-9+.-]*$/', (string) \zxf\Trace\Helpers\EnvHelper::config('editor', 'phpstorm')) ? (string) \zxf\Trace\Helpers\EnvHelper::config('editor', 'phpstorm') : 'phpstorm'; @endphp
         <div class="it" style="animation-delay:{{0.04+$i*0.04}}s">
           <div class="ih"><span class="tp {{$t==='string'?'s':($t==='code'?'c':($t==='debug_file'?'d':'h'))}}">{{$t}}</span><span class="il">{{$l}}</span></div>
           <div class="iv">
@@ -148,7 +148,7 @@ html,body{height:100%}
 
     <div class="ac">
       @php
-        $cu = (string) config('trace.contact_url', '');
+        $cu = (string) \zxf\Trace\Helpers\EnvHelper::config('contact_url', '');
         $cu = preg_match('#^(https?://|mailto:|tel:/+)#i', $cu) ? $cu : '';
       @endphp
       @if($cu !== '')

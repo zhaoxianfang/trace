@@ -1,0 +1,20 @@
+#__IFRAME_ID__ {
+    position: fixed !important;
+    bottom: 0 !important;
+    /* left/right/width/height 由 JS 动态控制，禁止 !important 以免覆盖 JS 内联样式 */
+    right: 0;
+    left: auto;
+    width: 80px;
+    height: 20px;
+    z-index: 2147483646 !important;
+    border: none !important;
+    background: transparent !important;
+    /* 禁用 CSS transition：transition 会导致 iframe 尺寸变化延迟 250ms，
+       与 iframe 内 MutationObserver 的 reportHeight() 产生竞态条件，
+       使得 _trh 消息在过渡中拿到旧尺寸，错误地触发 re-expand。 */
+    transition: none !important;
+    max-height: 100vh !important;
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+}

@@ -23,9 +23,14 @@ if (! function_exists('is_enable_trace')) {
             }
 
             // [最高优先级]如果在 config 文件夹下的 trace.php 文件中配置了 enabled 为 true|false 则使用此配置
+            // 注意：config/trace.php 默认值为 (bool) env('APP_DEBUG', false)，与旧版行为一致，
+            // 因此此处直接返回布尔值即可（旧逻辑只识别 bool，遇到字符串配置会误走后面的分支）。
             $traceEnabled = config('trace.enabled');
             if (is_bool($traceEnabled)) {
                 return $traceEnabled;
+            }
+            if (is_string($traceEnabled) || is_int($traceEnabled)) {
+                return in_array(strtolower((string) $traceEnabled), ['true', '1', 'yes', 'on'], true);
             }
 
             // 检查 request 是否可用
@@ -39,7 +44,7 @@ if (! function_exists('is_enable_trace')) {
             }
 
             // 非生产环境或开启调试模式，且非 JSON 请求，且非静态文件
-            return (! ($app->environment() === 'production') || config('app.debug'))
+            return (! \zxf\Trace\Helpers\EnvHelper::isProduction() || \zxf\Trace\Helpers\EnvHelper::isDebug())
                 && ! (method_exists($request, 'expectsJson') && $request->expectsJson())
                 && ! is_static_file($request->fullUrl(), true);
         } catch (\Throwable) {

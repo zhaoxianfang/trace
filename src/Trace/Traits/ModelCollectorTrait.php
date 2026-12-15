@@ -26,7 +26,7 @@ trait ModelCollectorTrait
      */
     public function listenModelEvent(): void
     {
-        if (self::$eventListenersRegistered) {
+        if (self::$modelListenersRegistered) {
             return;
         }
 
@@ -54,11 +54,13 @@ trait ModelCollectorTrait
                     }
                 });
             } catch (\Throwable $e) {
-                if (config('app.debug', false)) {
+                if (\zxf\Trace\Helpers\EnvHelper::isDebug()) {
                     error_log('[Trace] 模型事件监听注册失败: ' . $e->getMessage());
                 }
             }
         }
+    
+        self::$modelListenersRegistered = true;
     }
 
     /**

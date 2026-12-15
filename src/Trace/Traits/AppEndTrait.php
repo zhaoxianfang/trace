@@ -2,8 +2,6 @@
 
 namespace zxf\Trace\Traits;
 
-use Illuminate\Support\Facades\Response;
-
 /**
  * 应用结束时的处理 Trait
  *
@@ -106,7 +104,8 @@ trait AppEndTrait
                     return;
                 }
 
-                $response = Response::make($output, 200, ['Content-Type' => 'text/html; charset=utf-8']);
+                // 直接使用 Symfony Response，避免依赖 Laravel Facade/容器绑定
+                $response = new \Symfony\Component\HttpFoundation\Response($output, 200, ['Content-Type' => 'text/html; charset=utf-8']);
 
                 /** @var \zxf\Trace\Handle $trace */
                 $trace = app('trace');
@@ -119,7 +118,7 @@ trait AppEndTrait
                 echo $output;
             } catch (\Throwable $e) {
                 echo $output;
-                if (function_exists('config') && config('app.debug', false)) {
+                if (function_exists('config') && \zxf\Trace\Helpers\EnvHelper::isDebug()) {
                     error_log('[Trace] Shutdown handler error: ' . $e->getMessage());
                 }
             }
@@ -137,7 +136,7 @@ trait AppEndTrait
     {
         try {
             // 获取自定义处理类配置
-            $handleClass = config('trace.end_handle_class');
+            $handleClass = \zxf\Trace\Helpers\EnvHelper::config('end_handle_class');
 
             // 如果未配置，直接返回
             if (empty($handleClass) || ! is_string($handleClass)) {
@@ -146,7 +145,7 @@ trait AppEndTrait
 
             // 检查自定义处理类是否存在
             if (! class_exists($handleClass)) {
-                if (config('app.debug', false)) {
+                if (\zxf\Trace\Helpers\EnvHelper::isDebug()) {
                     error_log("[Trace] Custom end handle class not found: {$handleClass}");
                 }
                 return;
@@ -154,7 +153,7 @@ trait AppEndTrait
 
             // 检查自定义处理类中是否存在 handle 方法
             if (! method_exists($handleClass, 'handle')) {
-                if (config('app.debug', false)) {
+                if (\zxf\Trace\Helpers\EnvHelper::isDebug()) {
                     error_log("[Trace] Custom end handle class missing 'handle' method: {$handleClass}");
                 }
                 return;
@@ -178,7 +177,7 @@ trait AppEndTrait
             $callClass->handle($traceData);
         } catch (\Throwable $e) {
             // 静默处理异常，避免影响主流程
-            if (config('app.debug', false)) {
+            if (\zxf\Trace\Helpers\EnvHelper::isDebug()) {
                 error_log('[Trace] Error in traceEndHandle: ' . $e->getMessage());
             }
         }

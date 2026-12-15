@@ -28,13 +28,13 @@ return [
      *
      * 用于配置在 Laravel 框架无法正常工作时（如引导阶段异常、致命错误）的错误处理行为
      *
-     * 说明：以下配置项中，enabled / custom_error_view / emergency_log 已实际生效；
-     * 其余项（force_enabled / include_request_id / include_timestamp / retention_days）
-     * 为预留配置，当前版本使用固定行为（请求 ID 与时间戳始终输出），
+     * 说明：以下配置项中，custom_error_view / emergency_log 已实际生效；
+     * 其余项（enabled / force_enabled / include_request_id / include_timestamp）
+     * 为预留配置，当前版本使用固定行为（兜底始终启用、请求 ID 与时间戳始终输出），
      * 后续版本将逐步接入，避免误导使用方。
      */
     'fallback_handler' => [
-        // 是否启用兜底错误处理器
+        // 是否启用兜底错误处理器（预留配置：当前兜底始终启用，避免框架不可用时无任何输出）
         'enabled' => true,
 
         // 是否在调试模式下也启用兜底处理器（当前兜底处理器在调试模式下默认让位给 Laravel）

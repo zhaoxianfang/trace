@@ -7,97 +7,12 @@ namespace zxf\Trace\Traits;
  */
 trait ExceptionCodeTrait
 {
-    // 错误码
-    public static array $codeMap = [
-        0 => '请求出错',
-
-        // 1xx Information (信息响应)
-        100 => '继续', // Continue (继续); 服务器已收到请求头，客户端应继续发送请求体
-        101 => '切换协议', // Switching Protocols (切换协议); 服务器根据客户端请求切换协议
-        102 => '处理中', // Processing (处理中); 服务器已接受并正在处理请求，但无响应可用
-        103 => '早期提示', // Early Hints (早期提示); 用于在最终HTTP消息之前返回一些响应头
-
-        // 2xx Success (成功响应)
-        200 => '请求成功', // OK (成功); 请求成功。一般用于GET与POST请求
-        201 => '资源已创建', // Created (已创建); 请求成功并且服务器创建了新的资源
-        202 => '请求已接受', // Accepted (已接受); 服务器已接受请求，但尚未处理完成
-        203 => '非授权信息', // Non-Authoritative Information (非授权信息); 请求成功，但返回的元信息不在原始服务器上
-        204 => '无内容', // No Content (无内容); 服务器成功处理请求，但未返回任何内容
-        205 => '重置内容', // Reset Content (重置内容); 服务器处理成功，要求客户端重置文档视图
-        206 => '部分内容', // Partial Content (部分内容); 服务器成功处理了部分GET请求
-        207 => '多状态', // Multi-Status (多状态); 消息体将是一个XML消息，包含多个独立的响应代码
-        208 => '已报告', // Already Reported (已报告); DAV绑定的成员已经在(多状态)响应之前部分列举
-        226 => 'IM已使用', // IM Used (IM已使用); 服务器已完成对资源的GET请求，响应是当前实例应用的一个或多个实例操作的结果
-
-        // 3xx Redirection (重定向)
-        300 => '多种选择', // Multiple Choices (多种选择); 请求的资源有多种选择
-        301 => '永久重定向', // Moved Permanently (永久移动); 请求的资源已被永久的移动到新URI
-        302 => '临时重定向', // Found (临时移动); 请求的资源临时从不同的URI响应请求
-        303 => '查看其他地址', // See Other (查看其他地址); 对应当前请求的响应可以在另一个URI上被找到
-        304 => '未修改', // Not Modified (未修改); 所请求的资源未修改，服务器返回此状态码时不会返回任何资源
-        305 => '使用代理', // Use Proxy (使用代理); 所请求的资源必须通过代理访问
-        306 => '切换代理', // Switch Proxy (切换代理); 在最新规范中，该状态码已废弃
-        307 => '临时重定向', // Temporary Redirect (临时重定向); 请求的资源临时从不同的URI响应请求，但请求方法不变
-        308 => '永久重定向', // Permanent Redirect (永久重定向); 资源永久重定向到新的URI，且请求方法不变
-
-        // 4xx Client Error (客户端错误)
-        400 => '错误请求', // Bad Request (错误请求); 客户端请求的语法错误，服务器无法理解
-        401 => '未授权', // Unauthorized (未授权); 请求要求用户的身份认证
-        402 => '需要付款', // Payment Required (需要付款); 保留，将来使用
-        403 => '禁止访问', // Forbidden (禁止); 服务器理解请求客户端的请求，但是拒绝执行此请求
-        404 => '页面未找到', // Not Found (未找到); 服务器无法根据客户端的请求找到资源
-        405 => '方法不被允许', // Method Not Allowed (方法禁用); 客户端请求中的方法被禁止
-        406 => '无法接受', // Not Acceptable (不接受); 服务器无法根据客户端请求的内容特性完成请求
-        407 => '需要代理认证', // Proxy Authentication Required (需要代理授权); 请求要求代理的身份认证
-        408 => '请求超时', // Request Time-out (请求超时); 服务器等待客户端发送的请求时间过长，超时
-        409 => '请求冲突', // Conflict (冲突); 服务器完成请求时发生冲突
-        410 => '资源已删除', // Gone (已删除); 客户端请求的资源已经不存在
-        411 => '需要长度', // Length Required (需要有效长度); 服务器无法处理客户端发送的不带Content-Length的请求信息
-        412 => '未满足前提条件', // Precondition Failed (未满足前提条件); 客户端请求信息的先决条件错误
-        413 => '请求实体过大', // Payload Too Large (请求实体过大); 由于请求的实体过大，服务器无法处理，因此拒绝请求
-        414 => '请求URI过长', // URI Too Long (请求的URI过长); 请求的URI过长，服务器无法处理
-        415 => '不支持的媒体类型', // Unsupported Media Type (不支持的媒体类型); 服务器无法处理请求附带的媒体格式
-        416 => '请求范围不符', // Range Not Satisfiable (请求范围不符合要求); 客户端请求的范围无效
-        417 => '未满足期望值', // Expectation Failed (未满足期望值); 服务器无法满足Expect的请求头信息
-        418 => '我是茶壶', // I'm a teapot (我是茶壶); 超文本咖啡壶控制协议，是愚人节玩笑
-        421 => '错误定向', // Misdirected Request (错误的请求); 请求被指向到无法生成响应的服务器
-        422 => '不可处理的实体', // Unprocessable Entity (不可处理的实体); 请求格式正确，但是由于含有语义错误，无法响应
-        423 => '资源已锁定', // Locked (已锁定); 当前资源被锁定
-        424 => '依赖失败', // Failed Dependency (失败的依赖); 由于之前的某个请求发生的错误，导致当前请求失败
-        425 => '请求太早', // Too Early (太早); 服务器不愿意冒风险来处理该请求
-        426 => '需要升级', // Upgrade Required (需要升级); 客户端应当切换到TLS/1.0
-        428 => '需要先决条件', // Precondition Required (需要先决条件); 原始服务器要求该请求是有条件的
-        429 => '请求过多', // Too Many Requests (太多请求); 用户在给定的时间内发送了太多的请求
-        431 => '请求头过大', // Request Header Fields Too Large (请求头字段太大); 服务器不愿处理请求，因为一个或多个头字段过大
-        444 => '无响应', // No Response (无响应); Nginx服务器扩展，服务器不向客户端返回任何信息并关闭连接
-        449 => '重试操作', // Retry With (重试操作); Microsoft扩展，客户端应重新发出请求
-        451 => '法律原因不可用', // Unavailable For Legal Reasons (因法律原因不可用); 该请求因法律原因不可用
-
-        // 5xx Server Error (服务器错误)
-        500 => '服务器内部错误', // Internal Server Error (服务器内部错误); 服务器遇到错误，无法完成请求
-        501 => '未实现', // Not Implemented (尚未实施); 服务器不支持请求的功能，无法完成请求
-        502 => '网关错误', // Bad Gateway (错误网关); 作为网关或者代理工作的服务器尝试执行请求时，从上游服务器接收到无效的响应
-        503 => '服务不可用', // Service Unavailable (服务不可用); 由于超载或系统维护，服务器暂时的无法处理客户端的请求
-        504 => '网关超时', // Gateway Time-out (网关超时); 充当网关或代理的服务器，未及时从远端服务器获取请求
-        505 => 'HTTP版本不支持', // HTTP Version not supported (HTTP版本不受支持); 服务器不支持请求报文使用的HTTP协议版本
-        506 => '变体协商错误', // Variant Also Negotiates (变体也可协商); 服务器存在内部配置错误
-        507 => '存储空间不足', // Insufficient Storage (存储空间不足); 服务器无法存储完成请求所必须的内容
-        508 => '检测到循环', // Loop Detected (检测到循环); 服务器在处理请求时检测到无限循环
-        510 => '未扩展', // Not Extended (未扩展); 获取资源所需要的策略并没有被满足
-        511 => '需要网络认证', // Network Authentication Required (需要网络认证); 客户端需要进行身份验证才能获得网络访问权限
-        599 => '网络连接超时', // Network Connect Timeout Error (网络连接超时错误); 某些代理服务器使用的非标准状态码
-
-        // Cloudflare 和 Nginx 扩展状态码
-        520 => '未知错误', // Unknown Error (未知错误); Cloudflare扩展，服务器返回了未知错误
-        521 => 'Web服务器宕机', // Web Server Is Down (Web服务器已关闭); Cloudflare扩展，Web服务器已关闭
-        522 => '连接超时', // Connection Timed Out (连接超时); Cloudflare扩展，连接到源服务器超时
-        523 => '源站不可达', // Origin Is Unreachable (源站不可达); Cloudflare扩展，无法到达源服务器
-        524 => '超时发生', // A Timeout Occurred (发生超时); Cloudflare扩展，与源服务器的连接建立成功但响应超时
-        525 => 'SSL握手失败', // SSL Handshake Failed (SSL握手失败); Cloudflare扩展，与源服务器的SSL握手失败
-        526 => '无效SSL证书', // Invalid SSL Certificate (无效SSL证书); Cloudflare扩展，无法验证源服务器的SSL证书
-        527 => 'Railgun错误', // Railgun Error (Railgun错误); Cloudflare扩展，Railgun连接器错误
-        530 => '源站IP被冻结', // Origin DNS Error (源站DNS错误); Cloudflare扩展，源站DNS错误或IP被冻结
-    ];
+    /**
+     * 状态码映射（兼容旧版本公开属性）
+     *
+     * @deprecated 请使用 ErrorCatalog::title()；此处仅保留属性兼容旧代码访问
+     */
+    public static array $codeMap = [];
 
     /**
      * 获取状态码对应的中文说明
@@ -107,7 +22,7 @@ trait ExceptionCodeTrait
      */
     public function getCodeMeg(int $code): string
     {
-        return self::$codeMap[$code] ?? '未知错误';
+        return \zxf\Trace\ErrorCatalog::title($code);
     }
 
     /**
@@ -123,20 +38,7 @@ trait ExceptionCodeTrait
      */
     public function normalizeHttpCode(mixed $code): int
     {
-        if (is_string($code)) {
-            $code = trim($code);
-            $code = preg_match('/^-?\d+$/', $code) ? (int) $code : 0;
-        } elseif (is_float($code)) {
-            $code = is_finite($code) ? (int) $code : 0;
-        } elseif (is_bool($code) || ! is_int($code)) {
-            $code = 0;
-        }
-
-        if ($code < 100 || $code > 599) {
-            return 500;
-        }
-
-        return $code;
+        return \zxf\Trace\ErrorCatalog::normalizeHttpStatus($code);
     }
 
     /**
@@ -208,53 +110,40 @@ trait ExceptionCodeTrait
             }
 
             $view = app('view');
-            
-            // 1. 检查用户自定义错误视图
-            $customView = config('trace.fallback_handler.custom_error_view');
-            if (!empty($customView) && $view->exists($customView)) {
-                return response()->view($customView, [
-                    'code' => $code,
-                    'message' => $message,
-                    'title' => $this->getCodeMeg($code),
-                    'isDebug' => config('app.debug', false),
-                    'requestId' => $this->generateRequestId(),
-                    'timestamp' => $this->formatCurrentTime(),
-                ], $code);
-            }
 
-            // 2. 检查应用标准错误视图（统一传入完整视图变量，兼容已发布的自定义错误视图）
-            $sharedViewData = [
+            // 统一视图数据（所有视图共用，避免 3 处重复构造）
+            $viewData = [
                 'code' => $code,
                 'message' => $message,
                 'title' => $this->getCodeMeg($code),
-                'isDebug' => config('app.debug', false),
+                'isDebug' => \zxf\Trace\Helpers\EnvHelper::isDebug(),
                 'requestId' => $this->generateRequestId(),
                 'timestamp' => $this->formatCurrentTime(),
             ];
-            if ($view->exists("errors/{$code}")) {
-                return response()->view("errors/{$code}", $sharedViewData, $code);
-            }
 
-            // 检查通用状态码分组视图 (4xx, 5xx)
-            $generalCode = substr((string)$code, 0, 1).'xx';
-            if ($view->exists("errors/{$generalCode}")) {
-                return response()->view("errors/{$generalCode}", $sharedViewData, $code);
+            // 视图查找优先级：
+            // 1. 用户自定义错误视图（trace.fallback_handler.custom_error_view）
+            // 2. 应用标准错误视图 resources/views/errors/{code}.blade.php 与 {N}xx.blade.php
+            // 3. Trace 包统一错误视图 trace::error
+            // 4. 内置模板兜底（renderInlineFallbackResponse → 深蓝科技风模板）
+            $customView = \zxf\Trace\Helpers\EnvHelper::config('fallback_handler.custom_error_view');
+            $generalCode = substr((string) $code, 0, 1) . 'xx';
+            $candidates = [];
+            if (is_string($customView) && $customView !== '') {
+                $candidates[] = $customView;
             }
+            $candidates[] = "errors/{$code}";
+            $candidates[] = "errors/{$generalCode}";
+            $candidates[] = 'trace::error';
 
-            // 3. 检查 Trace 包统一错误视图
-            if ($view->exists('trace::error')) {
-                return response()->view('trace::error', [
-                    'code' => $code,
-                    'message' => $message,
-                    'title' => $this->getCodeMeg($code),
-                    'isDebug' => config('app.debug', false),
-                    'requestId' => $this->generateRequestId(),
-                    'timestamp' => $this->formatCurrentTime(),
-                ], $code);
+            foreach ($candidates as $viewName) {
+                if ($view->exists($viewName)) {
+                    return response()->view($viewName, $viewData, $code);
+                }
             }
 
             // 4. 使用内置的错误页面模板（最终兜底）
-            return $this->renderFallbackHtml($message, $code);
+            return $this->renderInlineFallbackResponse($message, $code);
         } catch (\Throwable $e) {
             // 任何视图渲染错误都降级到内置模板
             return $this->renderInlineFallbackResponse($message, $code);
@@ -263,14 +152,20 @@ trait ExceptionCodeTrait
 
     /**
      * 内联兜底响应（不依赖视图系统；响应工厂不可用时用 Symfony Response 兜底）
+     *
+     * 视觉风格与 yoc/resources/views/errors/error.html 保持一致：
+     * 深蓝科技底色、流动光斑、缓慢旋转网格、四角描边卡片、柔光脉冲标题。
      */
     private function renderInlineFallbackResponse(string $message, int $code): \Symfony\Component\HttpFoundation\Response
     {
         $title = $this->getCodeMeg($code);
-        $safeMessage = htmlspecialchars($message, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-        $safeTitle = htmlspecialchars($title, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-        $html = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>' . $safeTitle . ' - ' . $code . '</title></head>'
-            . '<body style="font-family:sans-serif;text-align:center;padding:40px;"><h1>' . $code . '</h1><p>' . $safeMessage . '</p></body></html>';
+        $html = $this->buildDeepBlueFallbackHtml(
+            $message,
+            $code,
+            $title,
+            $this->resolveHomeUrl(),
+            \zxf\Trace\Helpers\EnvHelper::isDebug()
+        );
 
         if (function_exists('response')) {
             try {
@@ -284,159 +179,48 @@ trait ExceptionCodeTrait
     }
 
     /**
-     * 渲染内置的错误页面（当没有自定义视图时使用）
+     * 构建深蓝科技风兜底错误页（与 error.html 同风格，零外部依赖）
      *
-     * @param string $message 错误消息
-     * @param int $code HTTP 状态码
-     * @return \Illuminate\Http\Response
+     * 唯一模板实现位于 EmergencyRenderer::buildDeepBlueFallbackHtml()，
+     * 此处仅做转发，确保所有兜底路径（内联响应、紧急渲染、bootstrap、Fallback）视觉完全一致。
      */
-    private function renderFallbackHtml(string $message, int $code): \Illuminate\Http\Response
-    {
-        $title = $this->getCodeMeg($code);
-        $isDebug = config('app.debug', false);
-        $requestId = $this->generateRequestId();
-
-        // 尝试使用 trace::error 视图
-        try {
-            if (function_exists('view') && app()->bound('view')) {
-                $view = app('view');
-                
-                if ($view->exists('trace::error')) {
-                    return response()->view('trace::error', [
-                        'code' => $code,
-                        'message' => $message,
-                        'title' => $title,
-                        'isDebug' => $isDebug,
-                        'requestId' => $requestId,
-                        'timestamp' => $this->formatCurrentTime(),
-                    ], $code);
-                }
-            }
-        } catch (\Throwable $e) {
-            // 视图渲染失败，降级到内联模板
+    public function buildDeepBlueFallbackHtml(
+        string $message,
+        int $code = 500,
+        string $title = '',
+        string $homeUrl = '/',
+        bool $isDebug = false
+    ): string {
+        if (class_exists(\zxf\Trace\EmergencyRenderer::class)) {
+            return \zxf\Trace\EmergencyRenderer::buildDeepBlueFallbackHtml($message, $code, $title, $homeUrl, $isDebug);
         }
 
-        // 最终兜底：内联 HTML
-        return $this->renderInlineFallback($message, $code, $title);
-    }
-
-    /**
-     * 渲染内联兜底 HTML
-     */
-    private function renderInlineFallback(string $message, int $code, string $title): \Illuminate\Http\Response
-    {
+        // 类不可用时的极简内联等价输出（理论上不会到达）
         $safeMessage = htmlspecialchars($message, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-        $safeTitle = htmlspecialchars($title, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-        $safeHomeUrl = htmlspecialchars($this->resolveHomeUrl(), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $safeTitle = htmlspecialchars($title !== '' ? $title : '系统错误', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 
-        $html = <<<HTML
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="robots" content="noindex, nofollow">
-    <title>{$safeTitle} - {$code}</title>
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
-        .container { background: rgba(255,255,255,0.98); border-radius: 20px; box-shadow: 0 20px 60px rgba(0,0,0,0.3); max-width: 500px; width: 100%; padding: 40px; text-align: center; }
-        .code { font-size: 72px; font-weight: bold; color: #e53e3e; margin-bottom: 15px; }
-        .title { font-size: 22px; color: #2d3748; margin-bottom: 15px; }
-        .message { font-size: 15px; color: #718096; margin-bottom: 25px; line-height: 1.6; word-break: break-word; }
-        .btn { display: inline-block; padding: 12px 28px; border-radius: 8px; text-decoration: none; font-size: 14px; background: #667eea; color: white; }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="code">{$code}</div>
-        <h1 class="title">{$safeTitle}</h1>
-        <p class="message">{$safeMessage}</p>
-        <a href="{$safeHomeUrl}" class="btn">返回首页</a>
-    </div>
-</body>
-</html>
-HTML;
-
-        return response($html, $code)->header('Content-Type', 'text/html; charset=utf-8');
+        return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>' . $safeTitle . ' - ' . $code
+            . '</title></head><body style="background:#0b1a2b;color:#e0f0ff;text-align:center;padding:60px;font-family:system-ui,sans-serif">'
+            . '<h1>' . $code . '</h1><p>' . $safeTitle . '</p><p>' . $safeMessage . '</p></body></html>';
     }
 
     /**
-     * 解析安全的首页链接（仅允许本站路径，避免配置注入外部跳转）
+     * 解析安全的首页链接（仅允许站内路径或 http(s) URL，避免配置注入外部跳转）
+     *
+     * 优先级：trace.home_url 配置 → Laravel url('/') → '/' 兜底。
+     * 旧实现先读配置随后无条件被 url('/') 覆盖，导致 trace.home_url 永远不生效，此处修正。
      */
     protected function resolveHomeUrl(): string
     {
-        $homeUrl = '/';
-        try {
-            if (function_exists('config')) {
-                $configured = config('trace.home_url');
-                if (is_string($configured) && $configured !== ''
-                    && (str_starts_with($configured, '/') || preg_match('#^https?://#i', $configured))
-                ) {
-                    $homeUrl = $configured;
-                }
-            }
-            if (function_exists('url')) {
-                $homeUrl = (string) url('/');
-            }
-        } catch (\Throwable) {
-        }
-
-        return $homeUrl;
+        return \zxf\Trace\Helpers\EnvHelper::homeUrl();
     }
 
     /**
-     * 获取错误标题
-     *
-     * @deprecated 直接使用 getCodeMeg() 即可，此方法仅作为语义别名保留
-     */
-    private function getErrorTitle(int $code): string
-    {
-        return $this->getCodeMeg($code);
-    }
-
-    /**
-     * 获取错误表情符号
-     */
-    private function getErrorEmoji(int $code): string
-    {
-        $emojis = [
-            400 => '🤔',
-            401 => '🔒',
-            403 => '🚫',
-            404 => '🤷',
-            405 => '🙅',
-            408 => '⏱️',
-            422 => '📝',
-            429 => '🐢',
-            500 => '💥',
-            502 => '🔌',
-            503 => '🔧',
-            504 => '⏳',
-        ];
-
-        return $emojis[$code] ?? '⚠️';
-    }
-
-    /**
-     * 生成请求 ID
-     * 
-     * 注意：此方法与 ExceptionNotifyTrait、ExceptionShowDebugHtmlTrait 中的 generateRequestId 方法
-     * 功能相同但命名不同。在 Handle 类中使用 ExceptionTrait 时，会通过 insteadof 解决冲突。
+     * 生成请求 ID（委托 EnvHelper::requestId 单一实现）
      */
     private function generateRequestId(): string
     {
-        try {
-            if (function_exists('request') && request()) {
-                $header = (string) request()->header('X-Request-ID', '');
-                if ($header !== '' && preg_match('/^[A-Za-z0-9._-]{1,64}$/', $header)) {
-                    return $header;
-                }
-            }
-        } catch (\Throwable $e) {
-            // 忽略请求获取错误
-        }
-        return substr(bin2hex(random_bytes(6)), 0, 12);
+        return \zxf\Trace\Helpers\EnvHelper::requestId();
     }
 
     /**
@@ -454,7 +238,7 @@ HTML;
     {
         $code = $this->normalizeHttpCode($code);
         $isCli = PHP_SAPI === 'cli';
-        $isDebug = config('app.debug', false);
+        $isDebug = \zxf\Trace\Helpers\EnvHelper::isDebug();
 
         // CLI 模式：结构化 ANSI 输出（与 bootstrap.php 风格统一）
         if ($isCli) {

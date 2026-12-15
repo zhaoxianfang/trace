@@ -11,7 +11,7 @@ use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
  * 资源文件控制器
  *
  * 负责：
- * 1. 提供合并后的调试资源文件（css()/js()，由 routes/trace.php 调用）。
+ * 1. 提供合并后的调试资源文件（css()/js()，由 RouteServiceProvider 注册的资源路由调用）。
  * 2. 按需提供 Resources 目录下的单个静态资源文件（css/js/images/fonts）。
  *
  * 设计要点：

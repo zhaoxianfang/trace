@@ -73,7 +73,7 @@ trait ExceptionShowDebugHtmlTrait
                     $html = $view->make('trace::debug', [
                         'title' => $title,
                         'list' => $newList,
-                        'editor' => config('trace.editor') ?? 'phpstorm',
+                        'editor' => \zxf\Trace\Helpers\EnvHelper::config('editor', 'phpstorm'),
                     ])->render();
                     
                     $resp = response($html, $statusCode)->header('Content-Type', 'text/html');
@@ -113,15 +113,15 @@ trait ExceptionShowDebugHtmlTrait
                     'type' => $type,
                     'label' => (string) $key,
                     'value' => $type == 'code'
-                        ? (string) json_encode($value, JSON_PRETTY_PRINT | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE)
-                        : (is_scalar($value) || $value === null ? (string) $value : (string) json_encode($value, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE)),
+                        ? \zxf\Trace\Helpers\JsonRenderer::encode($value, JSON_PRETTY_PRINT)
+                        : (is_scalar($value) || $value === null ? (string) $value : \zxf\Trace\Helpers\JsonRenderer::encode($value)),
                 ];
             }
         } else {
             // 已经是标准格式，处理 debug_file 类型
             foreach ($list as $item) {
                 if ($item['type'] === 'debug_file') {
-                    $item['editor'] = config('trace.editor') ?? 'phpstorm';
+                    $item['editor'] = \zxf\Trace\Helpers\EnvHelper::config('editor', 'phpstorm');
                 }
                 $newList[] = $item;
             }
@@ -183,7 +183,7 @@ trait ExceptionShowDebugHtmlTrait
                         'isDebug' => true,
                         'requestId' => $this->generateRequestId(),
                         'timestamp' => date('Y-m-d H:i:s'),
-                        'editor' => config('trace.editor') ?? 'phpstorm',
+                        'editor' => \zxf\Trace\Helpers\EnvHelper::config('editor', 'phpstorm'),
                     ])->render();
                     
                     $resp = response($html, $statusCode)->header('Content-Type', 'text/html');
@@ -209,17 +209,7 @@ trait ExceptionShowDebugHtmlTrait
      */
     private function generateRequestId(): string
     {
-        try {
-            if (function_exists('request') && request()) {
-                $header = (string) request()->header('X-Request-ID', '');
-                if ($header !== '' && preg_match('/^[A-Za-z0-9._-]{1,64}$/', $header)) {
-                    return $header;
-                }
-            }
-        } catch (\Throwable $e) {
-            // 忽略请求获取错误
-        }
-        return substr(bin2hex(random_bytes(6)), 0, 12);
+        return \zxf\Trace\Helpers\EnvHelper::requestId();
     }
 
     /**

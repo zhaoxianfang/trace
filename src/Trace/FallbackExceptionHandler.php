@@ -38,11 +38,6 @@ class FallbackExceptionHandler
     private static $originalErrorHandler = null;
 
     /**
-     * 原始异常处理器
-     */
-    private static $originalExceptionHandler = null;
-
-    /**
      * 是否正在处理错误（防止递归）
      */
     private static bool $isHandling = false;
@@ -177,7 +172,7 @@ class FallbackExceptionHandler
         }
 
         // 在调试模式下记录警告
-        if (self::isDebugMode()) {
+        if (\zxf\Trace\Helpers\EnvHelper::isDebug()) {
             EmergencyRenderer::logError("[Warning] {$message} in {$file}:{$line}", 'ErrorHandler');
         }
 
@@ -209,7 +204,8 @@ class FallbackExceptionHandler
             return;
         }
 
-        // 临时关闭 PHP 错误显示，防止处理期间产生额外输出；渲染前再统一抑制
+        // 临时关闭 PHP 错误显示，防止处理期间产生额外输出；渲染前再统一抑制（静默并恢复原设置）
+        $previousDisplayErrors = ini_get('display_errors');
         @ini_set('display_errors', '0');
 
         $error = error_get_last();
@@ -264,6 +260,7 @@ class FallbackExceptionHandler
             self::lastResortOutput($e->getMessage());
         } finally {
             self::$isHandling = false;
+            @ini_set('display_errors', $previousDisplayErrors === false ? '0' : $previousDisplayErrors);
         }
 
         exit(1);
@@ -371,18 +368,12 @@ class FallbackExceptionHandler
     private static function isLowMemory(): bool
     {
         try {
-            $memoryLimit = ini_get('memory_limit');
-            if ($memoryLimit === '-1' || trim((string) $memoryLimit) === '') {
-                return false; // 无限制
-            }
-
-            $memoryLimitBytes = self::parseMemoryLimit((string) $memoryLimit);
+            $memoryLimitBytes = self::parseMemoryLimit((string) ini_get('memory_limit'));
             if ($memoryLimitBytes <= 0) {
                 return false; // 无法解析或无限制，视为内存充足
             }
 
-            $currentUsage = memory_get_usage(true);
-            $available = $memoryLimitBytes - $currentUsage;
+            $available = $memoryLimitBytes - memory_get_usage(true);
 
             return $available < self::$memoryThreshold;
         } catch (Throwable) {
@@ -398,22 +389,7 @@ class FallbackExceptionHandler
      */
     private static function parseMemoryLimit(string $limit): int
     {
-        $limit = trim($limit);
-
-        // 空字符串或无法解析的值，返回 -1（视为无限制）
-        if ($limit === '' || $limit === '-1') {
-            return -1;
-        }
-
-        $last = strtolower($limit[strlen($limit) - 1]);
-        $value = (int) $limit;
-
-        return match ($last) {
-            'g' => $value * 1024 * 1024 * 1024,
-            'm' => $value * 1024 * 1024,
-            'k' => $value * 1024,
-            default => $value > 0 ? $value : -1,
-        };
+        return \zxf\Trace\Helpers\EnvHelper::memoryLimitBytes(false, $limit);
     }
 
     /**
@@ -434,15 +410,49 @@ class FallbackExceptionHandler
             header('Content-Type: text/html; charset=utf-8');
         }
 
-        $safeMessage = htmlspecialchars($exception->getMessage(), ENT_QUOTES, 'UTF-8');
-        $isDebug = self::isDebugMode();
+        $safeMessage = htmlspecialchars($exception->getMessage(), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $isDebug = \zxf\Trace\Helpers\EnvHelper::isDebug();
 
-        // 极简 HTML，占用最少内存
-        echo '<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Error ', $code, '</title><style>body{font-family:system-ui,sans-serif;background:#f5f5f5;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;padding:20px}.box{background:#fff;padding:40px;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.1);text-align:center;max-width:400px}.code{font-size:48px;font-weight:700;color:#e53e3e;margin-bottom:10px}.msg{color:#666;margin:20px 0}.btn{background:#667eea;color:#fff;padding:10px 20px;text-decoration:none;border-radius:4px;display:inline-block}</style></head><body><div class="box"><div class="code">', $code, '</div><h2>System Error</h2><p class="msg">', $safeMessage, '</p><a href="/" class="btn">返回首页</a></div></body></html>';
+        // 低内存模式：优先复用深蓝风格模板（关闭动画与模糊的静态极简版）
+        $html = self::buildMinimalDeepBlueHtml($safeMessage, $code, $isDebug);
+        echo $html;
+    }
+
+    /**
+     * 低内存极简出错页（保持 error.html 深蓝科技风视觉，但去除动画/模糊，最小 DOM）
+     *
+     * 模板位于 Resources/views/errors/fallback-minimal.html。
+     */
+    private static function buildMinimalDeepBlueHtml(string $safeMessage, int $code, bool $isDebug = false): string
+    {
+        $title = self::httpTitle($code);
+        $renderer = \zxf\Trace\Helpers\ErrorPageRenderer::class;
+
+        if (class_exists($renderer)) {
+            $html = $renderer::minimal([
+                'title' => $title,
+                'safeMessage' => $safeMessage,
+                'code' => $code,
+                'debugFlag' => $isDebug ? '1' : '0',
+            ]);
+            if (is_string($html) && $html !== '') {
+                return $html;
+            }
+        }
+
+        return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>'
+            . htmlspecialchars($title, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . ' - ' . $code
+            . '</title></head><body style="background:#0b1a2b;color:#e0f0ff;text-align:center;padding:60px">'
+            . '<h1>' . $code . '</h1><p>' . htmlspecialchars($safeMessage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</p></body></html>';
     }
 
     /**
      * 检查 Laravel 处理器是否已激活
+     *
+     * 重要：不能只凭 `app()->bound(ExceptionHandler::class)` 判断，因为 Trace
+     * 自己也会绑定 ExceptionHandler（包装器），且 shutdown 阶段框架可能已注册
+     * 处理器但尚未处理致命错误。唯有 Laravel 已经"实际接管渲染"（如已发送响应头
+     * 或处于 Trace 渲染链内）时才放弃兜底输出。
      *
      * @return bool
      */
@@ -454,9 +464,7 @@ class FallbackExceptionHandler
                 return true;
             }
 
-            // Laravel 已启动完成且异常处理器已绑定，说明框架处理链已接管；
-            // 但若该处理器是 Trace 包装器且本次渲染失败（TraceExceptionHandler::rendering），
-            // 仍需要由兜底处理器输出，不能直接放弃
+            // Trace 自身正处于异常渲染流程中（框架未接管），必须由兜底处理器接管输出
             if (self::$laravelBooted && function_exists('app')
                 && app()->bound(\Illuminate\Contracts\Debug\ExceptionHandler::class)
             ) {
@@ -464,13 +472,8 @@ class FallbackExceptionHandler
                 if ($handler instanceof TraceExceptionHandler && $handler->isRendering()) {
                     return false;
                 }
-                return true;
             }
 
-            // 注意：禁止调用 set_exception_handler(null) 来探测处理器是否存在，
-            // 那会移除当前活跃的 Laravel 异常处理器（致命副作用），
-            // 在 shutdown 阶段可能导致异常处理器丢失、错误页面无法渲染。
-            // 此处仅依据响应头是否已发送来判断，避免破坏 Laravel 的异常链条。
             return false;
         } catch (Throwable) {
             return false;
@@ -536,7 +539,7 @@ class FallbackExceptionHandler
 
             // 判断请求类型
             $isAjax = self::isAjaxRequest();
-            $isDebug = self::isDebugMode();
+            $isDebug = \zxf\Trace\Helpers\EnvHelper::isDebug();
 
             if ($isDebug && !$isAjax && self::isFrameworkReady()) {
                 // 调试模式返回详细错误
@@ -571,105 +574,52 @@ class FallbackExceptionHandler
     private static function renderWithBlade(string $message, int $code, Throwable $exception): mixed
     {
         try {
-            // 检查视图系统是否可用 - 多重检查确保安全性
-            if (!function_exists('view') || !function_exists('app') || !app()->bound('view')) {
-                // 降级到 respView
-                if (self::canUseTraceHandler()) {
-                    $trace = app('trace');
-                    $response = $trace->respView($message, $code);
-                    if (is_object($response) && method_exists($response, 'send')) {
-                        $response->send();
+            // 视图工厂可用 → 走 Laravel 视图渲染（Laravel 优先）
+            if (\zxf\Trace\Helpers\EnvHelper::ensureTraceViewNamespace()) {
+                $view = app('view');
+
+                // 视图优先级：宿主自定义视图 → 包内置错误视图 → 包内置调试视图
+                $viewPriorities = [
+                    'trace::errors.unified',
+                    'trace::errors.error',
+                    'trace::errors.generic',
+                    'trace::error',
+                    'trace::debug',
+                ];
+                foreach ($viewPriorities as $viewName) {
+                    if ($view->exists($viewName)) {
+                        return response()->view($viewName, [
+                            'code' => $code,
+                            'message' => $message,
+                            'exception' => $exception,
+                            'isDebug' => \zxf\Trace\Helpers\EnvHelper::isDebug(),
+                            'requestId' => self::generateRequestId(),
+                            'timestamp' => date('Y-m-d H:i:s'),
+                        ], $code);
                     }
-                    return $response;
-                }
-                // 如果连 Trace 处理器都不可用，使用紧急渲染器
-                EmergencyRenderer::render($exception, $code);
-                exit(1);
-            }
-
-            // 获取视图工厂实例
-            $view = app('view');
-
-            // 检查 trace 命名空间是否已注册
-            $hasTraceNamespace = false;
-            try {
-                $namespaces = $view->getFinder()->getHints();
-                $hasTraceNamespace = isset($namespaces['trace']);
-            } catch (\Throwable $e) {
-                // 无法获取命名空间信息，继续尝试
-            }
-
-            // 如果 trace 命名空间未注册，尝试动态注册
-            if (!$hasTraceNamespace) {
-                $traceViewPath = __DIR__ . '/../Resources/views';
-                if (is_dir($traceViewPath)) {
-                    $view->addNamespace('trace', $traceViewPath);
                 }
             }
 
-            // 按优先级尝试使用不同的视图
-            $viewPriorities = [
-                'trace::errors.unified',    // 新的统一视图（宿主自定义）
-                'trace::errors.error',      // 通用错误视图（宿主自定义）
-                'trace::errors.generic',    // 兼容旧版本（宿主自定义）
-                'trace::error',             // 包内置错误视图
-                'trace::debug',             // 包内置调试视图
-            ];
-
-            foreach ($viewPriorities as $viewName) {
-                if ($view->exists($viewName)) {
-                    $response = response()->view($viewName, [
-                        'code' => $code,
-                        'message' => $message,
-                        'exception' => $exception,
-                        'isDebug' => self::isDebugMode(),
-                        'requestId' => self::generateRequestId(),
-                        'timestamp' => date('Y-m-d H:i:s'),
-                    ], $code);
-
-                    // 确保响应被正确发送
-                    if (is_object($response) && method_exists($response, 'send')) {
-                        $response->send();
-                    }
-                    return $response;
-                }
-            }
-
-            // 降级到 respView
+            // 降级：Trace 的 respView（内部会按自定义视图 → 标准视图 → 内联兜底逐级回退）
             if (self::canUseTraceHandler()) {
-                $trace = app('trace');
-                $response = $trace->respView($message, $code);
-                if (is_object($response) && method_exists($response, 'send')) {
-                    $response->send();
-                }
-                return $response;
+                return app('trace')->respView($message, $code);
             }
-
-            // 最终兜底：使用紧急渲染器
-            EmergencyRenderer::render($exception, $code);
-            exit(1);
         } catch (Throwable $e) {
-            // 如果视图渲染失败，记录错误并使用紧急渲染器
+            // 视图渲染失败，记录错误并继续走紧急渲染器
             EmergencyRenderer::logError($e, 'FallbackExceptionHandler::renderWithBlade');
-            EmergencyRenderer::render($exception, $code);
-            exit(1);
         }
+
+        // 最终兜底：紧急渲染器（直接输出）
+        EmergencyRenderer::render($exception, $code);
+        exit(1);
     }
 
     /**
-     * 生成请求 ID
+     * 生成请求 ID（委托 EnvHelper::requestId 单一实现）
      */
     private static function generateRequestId(): string
     {
-        try {
-            // 尝试使用随机字节生成更安全的请求ID
-            if (function_exists('random_bytes')) {
-                return substr(bin2hex(random_bytes(8)), 0, 12);
-            }
-        } catch (Throwable) {
-            // 回退到传统方式
-        }
-        return substr(md5(uniqid('', true)), 0, 12);
+        return \zxf\Trace\Helpers\EnvHelper::requestId();
     }
 
     /**
@@ -695,83 +645,50 @@ class FallbackExceptionHandler
     }
 
     /**
-     * 将错误类型转换为 HTTP 状态码
+     * 将 PHP 错误类型转换为 HTTP 状态码
+     *
+     * 目前所有致命错误类型统一返回 500（历史上 PARSE/COMPILE/CORE 也映射为 500，
+     * 原 match 分支的 3 个常量与 default 相同，属于冗余表达式，已简化为常量）。
      */
     private static function errorTypeToHttpCode(int $type): int
     {
-        return match ($type) {
-            E_PARSE, E_COMPILE_ERROR, E_CORE_ERROR => 500,
-            default => 500,
-        };
+        return 500;
     }
 
     /**
-     * 获取异常对应的 HTTP 状态码
+     * 获取异常对应的 HTTP 状态码（委托 ErrorCatalog::statusForException 单一映射）
      */
     private static function getHttpCode(Throwable $exception): int
     {
-        // 检查是否为 HTTP 异常
-        if ($exception instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
-            $statusCode = $exception->getStatusCode();
-            return is_int($statusCode) ? $statusCode : 500;
-        }
-
-        // 检查异常代码是否在有效范围内（Throwable::getCode() 可能返回 string）
-        $rawCode = $exception->getCode();
-        $code = is_int($rawCode) ? $rawCode : (is_string($rawCode) && ctype_digit(trim($rawCode)) ? (int) trim($rawCode) : 0);
-        if ($code >= 100 && $code < 600) {
-            return $code;
-        }
-
-        // 根据异常类型推断状态码
-        $class = get_class($exception);
-        return match (true) {
-            str_contains($class, 'NotFound') => 404,
-            str_contains($class, 'Unauthorized') => 401,
-            str_contains($class, 'Forbidden') => 403,
-            str_contains($class, 'Validation') => 422,
-            str_contains($class, 'MethodNotAllowed') => 405,
-            default => 500,
-        };
+        return \zxf\Trace\ErrorCatalog::statusForException($exception);
     }
 
     /**
-     * 判断是否为 AJAX 请求
+     * 判断是否为 AJAX 请求（Laravel 优先）
+     *
+     * 优先使用 Request::expectsJson() / Request::ajax() 判断；框架不可用时
+     * 才回退到 $_SERVER 头的原始检查。
      */
     private static function isAjaxRequest(): bool
     {
+        try {
+            if (function_exists('app') && app()->bound('request')) {
+                $request = app('request');
+                if (is_object($request) && method_exists($request, 'expectsJson')) {
+                    return $request->expectsJson() || (method_exists($request, 'ajax') && $request->ajax());
+                }
+            }
+        } catch (Throwable) {
+            // 容器不可用，回退原始头检查
+        }
+
         $xRequestedWith = $_SERVER['HTTP_X_REQUESTED_WITH'] ?? '';
-        if (strtolower($xRequestedWith) === 'xmlhttprequest') {
+        if (strtolower((string) $xRequestedWith) === 'xmlhttprequest') {
             return true;
         }
 
         $accept = $_SERVER['HTTP_ACCEPT'] ?? '';
-        return str_contains($accept, 'application/json');
-    }
-
-    /**
-     * 判断是否处于调试模式
-     */
-    private static function isDebugMode(): bool
-    {
-        try {
-            if (function_exists('config')) {
-                $configured = config('app.debug');
-                if (is_bool($configured)) {
-                    return $configured;
-                }
-            }
-        } catch (Throwable) {
-        }
-
-        // 多维度检查调试模式，与 bootstrap.php _t_dbg() 保持一致
-        $debug = $_ENV['APP_DEBUG'] ?? $_SERVER['APP_DEBUG'] ?? getenv('APP_DEBUG') ?? false;
-
-        if (is_string($debug)) {
-            return in_array(strtolower($debug), ['true', '1', 'yes', 'on'], true);
-        }
-
-        return (bool) $debug;
+        return str_contains(strtolower((string) $accept), 'application/json');
     }
 
     /**
@@ -804,32 +721,16 @@ class FallbackExceptionHandler
             header('Content-Type: text/html; charset=utf-8');
         }
 
-        $safeMessage = htmlspecialchars($message, ENT_QUOTES, 'UTF-8');
-
-        // 尝试使用 Blade 视图
         try {
-            if (function_exists('view') && function_exists('app') && app()->bound('view')) {
+            if (\zxf\Trace\Helpers\EnvHelper::ensureTraceViewNamespace()) {
                 $view = app('view');
-                $viewPath = __DIR__ . '/../Resources/views';
-
-                // 确保 trace 命名空间已注册
-                if (is_dir($viewPath)) {
-                    try {
-                        $namespaces = $view->getFinder()->getHints();
-                        if (!isset($namespaces['trace'])) {
-                            $view->addNamespace('trace', $viewPath);
-                        }
-                    } catch (\Throwable $e) {
-                        $view->addNamespace('trace', $viewPath);
-                    }
-                }
 
                 // 尝试使用 error 视图
                 if ($view->exists('trace::error')) {
                     echo $view->make('trace::error', [
                         'code' => 500,
                         'title' => 'System Error',
-                        'message' => $safeMessage,
+                        'message' => $message,
                     ])->render();
                     return;
                 }
@@ -838,33 +739,15 @@ class FallbackExceptionHandler
             // Blade 失败，使用内联模板
         }
 
-        // 最终兜底：极简内联 HTML
-        echo <<<HTML
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>System Error - 500</title>
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
-        .container { background: rgba(255,255,255,0.98); border-radius: 20px; box-shadow: 0 20px 60px rgba(0,0,0,0.3); max-width: 500px; width: 100%; padding: 40px; text-align: center; }
-        .code { font-size: 72px; font-weight: bold; color: #e53e3e; margin-bottom: 15px; }
-        .title { font-size: 22px; color: #2d3748; margin-bottom: 15px; }
-        .message { font-size: 15px; color: #718096; margin-bottom: 25px; line-height: 1.6; word-break: break-word; }
-        .btn { display: inline-block; padding: 12px 28px; border-radius: 8px; text-decoration: none; font-size: 14px; background: #667eea; color: white; }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="code">500</div>
-        <h1 class="title">System Error</h1>
-        <p class="message">{$safeMessage}</p>
-        <a href="/" class="btn">返回首页</a>
-    </div>
-</body>
-</html>
-HTML;
+        // 最终兜底：深蓝科技风内联 HTML（与 yoc error.html 同风格）
+        echo EmergencyRenderer::buildDeepBlueFallbackHtml($message, 500, 'System Error', '/', false);
+    }
+
+    /**
+     * 错误页标题映射（委托 ErrorCatalog 单一映射）
+     */
+    private static function httpTitle(int $code): string
+    {
+        return \zxf\Trace\ErrorCatalog::title($code);
     }
 }

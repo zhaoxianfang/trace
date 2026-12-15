@@ -133,37 +133,6 @@ class CustomExceptionHandler
     }
 
     /**
-     * 延迟注册处理器（当 trace 服务尚未绑定时）
-     *
-     * @param  Exceptions  $exceptions
-     * @return void
-     */
-    private static function registerDeferredHandler(Exceptions $exceptions): void
-    {
-        // 使用容器解析事件监听，等待服务就绪
-        $exceptions->render(function (\Throwable $e, $request) {
-            if (app()->bound('trace')) {
-                /** @var \zxf\Trace\Handle $trace */
-                $trace = app('trace');
-                if ($trace instanceof Handle) {
-                    return self::handleExceptionRender($request, $e, $trace);
-                }
-            }
-            return null;
-        });
-
-        $exceptions->report(function (\Throwable $e) {
-            if (app()->bound('trace')) {
-                $trace = app('trace');
-                if ($trace instanceof Handle) {
-                    return self::handleExceptionReport($e, $trace);
-                }
-            }
-            return false;
-        });
-    }
-
-    /**
      * 更新回调配置（在重复调用时）
      *
      * @param  Closure|null  $customHandleCallback
@@ -220,20 +189,14 @@ class CustomExceptionHandler
                 }
             }
 
-            // 判断是否 AJAX / API 请求
-            $isAjaxRequest = false;
-            if (is_object($request)) {
-                if (method_exists($request, 'expectsJson') && $request->expectsJson()) {
-                    $isAjaxRequest = true;
-                } elseif (method_exists($request, 'is') && $request->is('api/*')) {
-                    $isAjaxRequest = true;
-                } elseif (method_exists($request, 'isMethod') && ! $request->isMethod('get')) {
-                    $isAjaxRequest = true;
-                }
+            // Laravel 语义异常交还 Laravel 原生处理器渲染（422/404/401/403 等保持框架行为，
+            // Inertia/Livewire/FormRequest 依赖的 JSON 结构不被破坏）
+            if (self::shouldDeferToLaravelHandler($e)) {
+                return null;
             }
-            if ($e instanceof \Illuminate\Validation\ValidationException || $e instanceof \Illuminate\Auth\AuthenticationException) {
-                $isAjaxRequest = true;
-            }
+
+            // 判断是否 AJAX / API 请求（统一委托 Handle::isApiOrJsonRequest）
+            $isAjaxRequest = $trace->isApiOrJsonRequest($request, $e);
 
             $message = (string) ($trace::$message ?? '');
             $code = (int) ($trace::$code ?? 500);
@@ -244,7 +207,7 @@ class CustomExceptionHandler
             }
 
             // 调试模式下返回详细错误信息
-            if (self::isDebugEnabled() && ! $isAjaxRequest) {
+            if (\zxf\Trace\Helpers\EnvHelper::isDebug() && ! $isAjaxRequest) {
                 return $trace->debug($e);
             }
 
@@ -270,42 +233,33 @@ class CustomExceptionHandler
     }
 
     /**
-     * 判断是否开启调试模式（配置系统异常时默认关闭）
+     * 是否将该异常交还 Laravel 原生处理器渲染
+     *
+     * 注意：在 render 回调中返回 null 即表示“不拦截”，Laravel 会继续执行
+     * 其余的 render 回调与 Handler::render() 默认逻辑（含 renderable 回调）。
      */
-    private static function isDebugEnabled(): bool
+    private static function shouldDeferToLaravelHandler(\Throwable $e): bool
     {
-        try {
-            return (bool) config('app.debug', false);
-        } catch (\Throwable) {
-            return false;
+        if ($e instanceof \Illuminate\Validation\ValidationException
+            || $e instanceof \Illuminate\Auth\AuthenticationException
+            || $e instanceof \Illuminate\Auth\Access\AuthorizationException
+        ) {
+            return true;
         }
+
+        if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
+            return true;
+        }
+
+        return false;
     }
 
     /**
-     * 解析异常对应的 HTTP 状态码（状态码可能为 string，必须归一化）
+     * 解析异常对应的 HTTP 状态码（委托 ErrorCatalog 单一映射）
      */
     private static function resolveStatusCode(\Throwable $e, ?Handle $trace = null): int
     {
-        if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
-            $status = (int) $e->getStatusCode();
-            if ($status >= 100 && $status <= 599) {
-                return $status;
-            }
-        }
-
-        if ($trace instanceof Handle) {
-            $status = $trace->normalizeHttpCode($trace::$code ?? 500);
-            if ($status >= 100 && $status <= 599) {
-                return $status;
-            }
-        }
-
-        $code = $trace instanceof Handle ? $trace->normalizeExceptionCode($e->getCode()) : (is_int($e->getCode()) ? $e->getCode() : 0);
-        if ($code >= 100 && $code <= 599) {
-            return $code;
-        }
-
-        return 500;
+        return \zxf\Trace\ErrorCatalog::statusForException($e, (int) ($trace::$code ?? 500));
     }
 
     /**
@@ -328,7 +282,7 @@ class CustomExceptionHandler
             return false;
 
         } catch (\Throwable $err) {
-            if (self::isDebugEnabled()) {
+            if (\zxf\Trace\Helpers\EnvHelper::isDebug()) {
                 error_log('[Trace] Exception report error: ' . $err->getMessage());
             }
             return false;

@@ -12,12 +12,15 @@ class ViewGuard
 {
     /**
      * 允许访问的视图列表
+     *
+     * trace::fatal / trace::emergency 为宿主可选的定制视图（ExceptionNotifyTrait 按
+     * `view->exists()` 探测后才渲染），列入白名单可避免宿主自定义后仍被 ViewGuard 拦截。
      */
     private static array $allowedViews = [
         'trace::error',
         'trace::debug',
-        'trace::emergency',
         'trace::fatal',
+        'trace::emergency',
     ];
 
     /**

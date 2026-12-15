@@ -24,8 +24,8 @@ trait SqlCollectorTrait
      */
     protected function listenSql(): void
     {
-        // 检查是否已经注册过事件监听器
-        if (self::$eventListenersRegistered) {
+        // 检查是否已经注册过 SQL 事件监听器
+        if (self::$sqlListenersRegistered) {
             return;
         }
 
@@ -43,7 +43,7 @@ trait SqlCollectorTrait
                 }
             });
         } catch (\Throwable $e) {
-            if (config('app.debug', false)) {
+            if (\zxf\Trace\Helpers\EnvHelper::isDebug()) {
                 error_log('[Trace] SQL监听错误: ' . $e->getMessage());
             }
         }
@@ -52,13 +52,13 @@ trait SqlCollectorTrait
             // 监听事务相关事件
             $this->registerTransactionListeners($events);
         } catch (\Throwable $e) {
-            if (config('app.debug', false)) {
+            if (\zxf\Trace\Helpers\EnvHelper::isDebug()) {
                 error_log('[Trace] 事务监听错误: ' . $e->getMessage());
             }
         }
 
-        // 标记事件监听器已注册
-        self::$eventListenersRegistered = true;
+        // 标记 SQL 事件监听器已注册
+        self::$sqlListenersRegistered = true;
     }
 
     /**
@@ -154,7 +154,7 @@ trait SqlCollectorTrait
                 'time' => is_numeric($event->time ?? null) ? (float) $event->time : 0.0,
             ];
         } catch (\Throwable $e) {
-            if (config('app.debug', false)) {
+            if (\zxf\Trace\Helpers\EnvHelper::isDebug()) {
                 error_log('[Trace] SQL记录错误: ' . $e->getMessage());
             }
         }
@@ -284,8 +284,8 @@ trait SqlCollectorTrait
         }
 
         if (is_array($binding)) {
-            $encoded = json_encode($binding, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
-            return $encoded === false ? "''" : "'" . str_replace("'", "''", $encoded) . "'";
+            $encoded = \zxf\Trace\Helpers\JsonRenderer::encode($binding);
+            return "'" . str_replace("'", "''", $encoded) . "'";
         }
 
         if (is_object($binding)) {
@@ -333,7 +333,7 @@ trait SqlCollectorTrait
                 'time' => 0,
             ];
         } catch (\Throwable $e) {
-            if (config('app.debug', false)) {
+            if (\zxf\Trace\Helpers\EnvHelper::isDebug()) {
                 error_log('[Trace] 事务查询错误: ' . $e->getMessage());
             }
         }
@@ -349,7 +349,7 @@ trait SqlCollectorTrait
         $sqlTimes = 0;
         $sqlList = [];
 
-        $groupConfig = config('trace.sql_groups', ['enabled' => true, 'groups' => []]);
+        $groupConfig = \zxf\Trace\Helpers\EnvHelper::config('sql_groups', ['enabled' => true, 'groups' => []]);
 
         $defaultGroupPatterns = [
             'cache' => [

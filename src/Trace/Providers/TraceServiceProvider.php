@@ -36,11 +36,8 @@ class TraceServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        // 注册视图命名空间
+        // 注册视图命名空间（loadViewsFrom 已内置 vendor 覆盖，无需手写 prependNamespace）
         $this->registerViewNamespace();
-
-        // 加载 Trace 路由文件
-        $this->loadRoutesFrom(__DIR__.'/../routes/trace.php');
 
         // 注册 Trace 中间件到全局中间件栈（仅在 HTTP 内核可用时）
         try {
@@ -99,17 +96,10 @@ class TraceServiceProvider extends ServiceProvider
                 return;
             }
 
-            // 使用 loadViewsFrom 注册命名空间
+            // Laravel 9+ 的 loadViewsFrom 会自动优先加载 resources/views/vendor/{namespace}
+            // 下的宿主发布视图（本包 publish 标签 trace-views 发布目标即此目录），
+            // 无需再手写 prependNamespace，避免重复实现框架职责。
             $this->loadViewsFrom($viewPath, 'trace');
-
-            // 如果应用视图目录中存在自定义视图，则优先使用
-            $customViewPath = resource_path('views/vendor/trace');
-            if (is_dir($customViewPath)) {
-                // 确保视图工厂已绑定
-                if ($this->app->bound('view')) {
-                    $this->app->make('view')->prependNamespace('trace', $customViewPath);
-                }
-            }
         } catch (\Throwable $e) {
             // 记录错误但不中断应用启动
             EmergencyRenderer::logError($e, 'ViewNamespaceRegistration');
@@ -127,6 +117,9 @@ class TraceServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
+        // 合并配置默认值：宿主未发布 config/trace.php 时也能读取全部默认配置（避免裸 config() 返回 null）
+        $this->mergeConfigFrom(__DIR__ . '/../../../config/trace.php', 'trace');
+
         // 注册兜底异常处理器（最先注册，确保在引导阶段就能捕获错误）
         $this->registerFallbackHandler();
 
@@ -138,9 +131,6 @@ class TraceServiceProvider extends ServiceProvider
 
         // 注册异常处理器（带防止重复初始化检查）
         $this->registerExceptionHandler();
-
-        // 引导阶段保护（保留钩子，内部已不做破坏性操作）
-        $this->registerBootstrapProtection();
     }
 
     /**
@@ -159,19 +149,6 @@ class TraceServiceProvider extends ServiceProvider
 
         // 注册兜底处理器
         FallbackExceptionHandler::register();
-    }
-
-    /**
-     * 注册引导阶段错误保护
-     *
-     * 捕获配置加载、服务提供者初始化等引导阶段的错误
-     *
-     * @return void
-     */
-    private function registerBootstrapProtection(): void
-    {
-        // 容器解析错误由 Laravel 异常处理器接管；此处仅记录调试日志，
-        // 不再在每次解析容器时扫描/删除缓存文件（旧实现的 validateCacheConfig 会 @unlink 宿主缓存文件，属于危险副作用）
     }
 
     /**
@@ -207,26 +184,15 @@ class TraceServiceProvider extends ServiceProvider
             return;
         }
 
-        // 检查 Laravel 版本
-        $laravelVersion = $this->app->version();
-        $isLaravel11OrHigher = version_compare($laravelVersion, '11.0.0', '>=');
-
-        if ($isLaravel11OrHigher) {
-            // Laravel 11+ 使用新的异常处理机制
-            // 检查是否已经通过 bootstrap/app.php 配置了异常处理器
-            $hasCustomExceptionHandler = $this->hasCustomExceptionHandler();
-
-            if (! $hasCustomExceptionHandler) {
-                // 如果没有自定义异常处理器，注册我们的处理器
-                $this->registerLegacyExceptionHandler();
-            }
-
-            self::$exceptionHandlerRegistered = true;
-        } else {
-            // Laravel 10 及以下版本，注册传统异常处理器
+        // 注意：Laravel 11+ 的异常处理机制构建在 Illuminate\Foundation\Exceptions\Handler 之上，
+        // 无论框架版本都应先检查宿主是否已注册自定义处理器；未注册时才用 Trace 包装默认 Handler。
+        // （旧实现以 version_compare 区分版本，Laravel 11+ 仍走同一 registerLegacyExceptionHandler，
+        //   属于多余分支且命名误导，已统一。）
+        if (! $this->hasCustomExceptionHandler()) {
             $this->registerLegacyExceptionHandler();
-            self::$exceptionHandlerRegistered = true;
         }
+
+        self::$exceptionHandlerRegistered = true;
     }
 
     /**

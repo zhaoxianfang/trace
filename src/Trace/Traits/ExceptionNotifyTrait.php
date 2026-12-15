@@ -16,16 +16,10 @@ trait ExceptionNotifyTrait
         $message = htmlspecialchars((string) $rawMessage, ENT_QUOTES | ENT_HTML5, 'UTF-8');
         $debugInfo = '';
 
-        $isDebug = false;
-        try {
-            $isDebug = (bool) config('app.debug', false);
-        } catch (\Throwable) {
-            $isDebug = false;
-        }
+        $isDebug = \zxf\Trace\Helpers\EnvHelper::isDebug();
 
         if ($isDebug) {
-            $basePath = function_exists('base_path') ? (string) (base_path() ?: '') : '';
-            $errFile = htmlspecialchars(str_replace($basePath, '', $e->getFile()).':'.$e->getLine().' (行)', ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            $errFile = htmlspecialchars(\zxf\Trace\Helpers\EnvHelper::relativePath($e->getFile()).':'.$e->getLine().' (行)', ENT_QUOTES | ENT_HTML5, 'UTF-8');
             $debugInfo .= "<p>[异常提示]:</p>";
             $debugInfo .= "<p>➤ [异常文件]:{$errFile}</p>";
 
@@ -101,17 +95,7 @@ trait ExceptionNotifyTrait
      */
     private function generateRequestId(): string
     {
-        try {
-            if (function_exists('request') && request()) {
-                $header = (string) request()->header('X-Request-ID', '');
-                if ($header !== '' && preg_match('/^[A-Za-z0-9._-]{1,64}$/', $header)) {
-                    return $header;
-                }
-            }
-        } catch (\Throwable $e) {
-            // 忽略请求获取错误
-        }
-        return substr(bin2hex(random_bytes(6)), 0, 12);
+        return \zxf\Trace\Helpers\EnvHelper::requestId();
     }
 
     /**
@@ -123,34 +107,15 @@ trait ExceptionNotifyTrait
      */
     private function lastResortOutput(int $code, string $message, string $title): never
     {
-        $safeTitle = htmlspecialchars($title, ENT_QUOTES | ENT_HTML5, 'UTF-8');
-        $safeMessage = htmlspecialchars($message, ENT_QUOTES | ENT_HTML5, 'UTF-8');
-        
-        echo <<<HTML
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <title>出错啦|{$safeTitle}</title>
-    <style>
-        body{background:#f5f5f5;min-height:100vh;display:flex;align-items:center;justify-content:center;margin:0;font-family:sans-serif}
-        .box{background:#fff;padding:40px;border-radius:10px;box-shadow:0 2px 10px rgba(0,0,0,0.1);text-align:center;max-width:400px}
-        h1{color:#e74c3c;font-size:48px;margin:0 0 20px}
-        p{color:#666;margin:10px 0}
-        a{color:#3498db;text-decoration:none}
-        a:hover{text-decoration:underline}
-    </style>
-</head>
-<body>
-    <div class="box">
-        <h1>{$code}</h1>
-        <p><strong>{$safeTitle}</strong></p>
-        <p>{$safeMessage}</p>
-        <p><a href="/">返回首页</a></p>
-    </div>
-</body>
-</html>
-HTML;
-        exit;
+        // 统一使用深蓝科技风兜底模板（与 yoc error.html 同风格）
+        echo \zxf\Trace\EmergencyRenderer::buildDeepBlueFallbackHtml(
+            $message,
+            $code,
+            $title !== '' ? $title : '系统错误',
+            '/',
+            false
+        );
+
+        exit(1);
     }
 }

@@ -37,11 +37,16 @@ $coreFiles = [
     $traceDir . '/Trace/Traits/RouteCollectorTrait.php',
     $traceDir . '/Trace/Traits/InfoCollectorTrait.php',
 
-    // 辅助类
+    // 辅助类 / Helpers
+    $traceDir . '/Trace/ErrorCatalog.php',
+    $traceDir . '/Trace/Helpers/EnvHelper.php',
+    $traceDir . '/Trace/Helpers/TemplateRenderer.php',
+    $traceDir . '/Trace/Helpers/ErrorPageRenderer.php',
+    $traceDir . '/Trace/Helpers/EmergencyLogger.php',
     $traceDir . '/Trace/SafeStorage.php',
+    $traceDir . '/Trace/PerformanceMonitor.php',
     $traceDir . '/Trace/ViewGuard.php',
     $traceDir . '/Trace/InfiniteLoopGuard.php',
-    $traceDir . '/Trace/PerformanceMonitor.php',
     $traceDir . '/Trace/RouteFileAnalyzer.php',
     $traceDir . '/Trace/EmergencyRenderer.php',
     $traceDir . '/Trace/Helpers/JsonRenderer.php',

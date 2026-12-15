@@ -1,0 +1,1 @@
+<div class='trace-item-row'><span class='json-label'>{{ $key }}</span><pre style='background:#1e1e2e;color:#cdd6f4;padding:15px;border-radius:6px;overflow-x:auto;font-family:Consolas,Monaco,Courier New,monospace;font-size:13px;line-height:1.6;margin:5px 0;'>{{{ $content }}}</pre></div>

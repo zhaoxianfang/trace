@@ -112,11 +112,11 @@ html,body{height:100%;overflow:hidden}
     $cc=$cv>=500?'e5':($cv>=400?'e4':'e3');
     $tv=$title??(isset($exception) && is_object($exception)?class_basename(get_class($exception)):'Error');
     $mv=$message??'处理请求时发生错误';
-    $isDb=(bool) ($isDebug??config('app.debug',false));
+    $isDb=(bool) ($isDebug??\zxf\Trace\Helpers\EnvHelper::isDebug());
     $rid=$requestId??substr(bin2hex(random_bytes(6)),0,12);$ts=$timestamp??date('Y-m-d H:i:s');
     $cat=$category??'';
     $traceId = is_object($exception) ? substr(md5((string) $rid), 0, 8) : '';
-    $safeEditor = preg_match('/^[a-zA-Z][a-zA-Z0-9+.-]*$/', (string) config('trace.editor','phpstorm')) ? (string) config('trace.editor','phpstorm') : 'phpstorm';
+    $safeEditor = preg_match('/^[a-zA-Z][a-zA-Z0-9+.-]*$/', (string) \zxf\Trace\Helpers\EnvHelper::config('editor', 'phpstorm')) ? (string) \zxf\Trace\Helpers\EnvHelper::config('editor', 'phpstorm') : 'phpstorm';
     $cls=match(true){
       str_contains($cat,'MEMORY')||str_contains($cat,'EXHAUSTED')||str_contains($cat,'RECURSION')||str_contains($cat,'NESTING')=>'mm',
       str_contains($cat,'TIMEOUT')||str_contains($cat,'TIME')=>'tt',
@@ -131,7 +131,7 @@ html,body{height:100%;overflow:hidden}
     <p class="ms">{{$mv}}</p>
     <div class="ac">
       @php
-        $cu = (string) config('trace.contact_url', '');
+        $cu = (string) \zxf\Trace\Helpers\EnvHelper::config('contact_url', '');
         $cu = preg_match('#^(https?://|mailto:|tel:/+)#i', $cu) ? $cu : '';
       @endphp
       @if($cu !== '')

@@ -22,10 +22,17 @@ trait ViewCollectorTrait
      */
     protected function listenViewComposing(): void
     {
+        // 与 SQL / 模型监听器一致：只注册一次，避免常驻进程下重复挂 listener
+        if (self::$viewListenersRegistered) {
+            return;
+        }
+
         try {
             if (!class_exists('Illuminate\Support\Facades\Event')) {
                 return;
             }
+
+            self::$viewListenersRegistered = true;
 
             \Illuminate\Support\Facades\Event::listen('composing:*', function (...$args) {
                 if (self::$currentRequestId !== $this->requestId) {
@@ -105,7 +112,7 @@ trait ViewCollectorTrait
 
         if (!empty($viewData)) {
             foreach ($viewData as $viewName => $info) {
-                $relativePath = trim(str_replace(base_path() ?: '', '', $info['path']), '/');
+                $relativePath = \zxf\Trace\Helpers\EnvHelper::relativePath((string) $info['path']);
                 $paramCount = count($info['data']);
 
                 $viewFiles[] = [
@@ -135,7 +142,7 @@ trait ViewCollectorTrait
             $viewFinder = app('view')->getFinder();
             $views = method_exists($viewFinder, 'getViews') ? $viewFinder->getViews() : [];
             foreach ($views as $alias => $viewPath) {
-                $relativePath = trim(str_replace(base_path() ?: '', '', $viewPath), '/');
+                $relativePath = \zxf\Trace\Helpers\EnvHelper::relativePath((string) $viewPath);
                 $viewFiles[] = [
                     'type' => 'view_item',
                     'label' => $alias,

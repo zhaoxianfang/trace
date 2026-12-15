@@ -60,8 +60,10 @@ class RouteServiceProvider extends ServiceProvider
     {
         $controller = AssetController::class;
 
-        // 使用 web 中间件，但排除安全相关中间件（保持原行为）
-        Route::middleware('web')
+        // 注意：静态资源路由不挂载 web 中间件组（否则会引入 CSRF 校验、Session Cookie、
+        // 登录重定向等副作用——GET 路由虽不触发 CSRF，但仍会写入 session，且对无状态 CDN 不友好）。
+        // 用自定义 throttle 防滥用即可，与 axios/字体加载器等静态资源网关行为一致。
+        Route::middleware('throttle:60,1')
             ->group(function () use ($controller) {
                 // CSS 文件路由
                 Route::get('/zxf/trace/css/{file}', [$controller, 'cssServe'])

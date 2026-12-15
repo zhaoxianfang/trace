@@ -362,6 +362,35 @@ A: 不会。堆栈/文件路径仅调试模式显示，生产环境只输出通�
 
 ## 更新日志
 
+### v1.2.4 — Laravel 优先 / DRY 精简与缺陷修复
+
+- **不再重复造轮子**：视图命名空间完全交由 `ServiceProvider::loadViewsFrom()`（内置 `resources/views/vendor/trace` 覆盖，删除手写 `prependNamespace`）；配置默认值交由 `mergeConfigFrom()`（宿主未发布 `config/trace.php` 也能读到默认值）；删除多余 `routes/trace.php`（`loadRoutesFrom` 与 `RouteServiceProvider` 重复注册，且资源路由不应挂 `web` 中间件组，改为 `throttle:60,1`）。
+- **异常语义让位 Laravel**：`TraceExceptionHandler` / `CustomExceptionHandler` 对 `ValidationException`（422 + errors）、`AuthenticationException`（登录重定向/401）、`AuthorizationException`、所有 `HttpExceptionInterface` 交还 Laravel 原生处理器渲染，不再吞掉框架契约字段。
+- **统一入口（DRY）**：新增 `EnvHelper::config()/requestId()/relativePath()/homeUrl()/memoryLimitBytes()` 与 `JsonRenderer::encode()`；`ErrorCatalog` 新增 `statusForException()/isValidHttpStatus()`；各 Trait / 处理器删除重复的 `generateRequestId`、`isDebugMode`、`getFilePath`、`getRelativePath`、内存限制解析、JSON 编码、`isAjaxRequest`、状态码 match 表。
+- **缺陷修复**：
+  - `initError()` 中 `setError()` 的递归守卫顺序错误导致 `initError → setError → initError` 无限递归（挂起）。
+  - `ExceptionTrait::writeLog()` 删除向请求参数写 `log_already_recorded`（可被用户参数伪造、污染输入），改为 Laravel `Log` 优先 + `error_log` 兜底，日志不再静默丢失。
+  - `resolveHomeUrl()` 中 `trace.home_url` 先读后无条件被 `url('/')` 覆盖导致配置恒不生效，已修正并统一 `EnvHelper::homeUrl()`。
+  - `BootErrorHandler::hasIntercepted()` 语义错误（初始化即返回 true，导致阻止兜底）改为“已实际渲染”标记；视图渲染失败回退深蓝模板。
+  - `respView()` 删除重复死方法 `renderFallbackHtml` / `renderInlineFallback`，合并 3 处重复视图数据构造。
+  - `bootstrap.php` 删除未使用变量与 CLI 下错误关闭 `display_errors` 的问题（CLI 不再抑制错误显示）。
+- **精简**：删除 `CustomExceptionHandler::registerDeferredHandler`（从未被调用）、`getErrorEmoji()` / `getErrorTitle()` 等死方法、`FallbackExceptionHandler::getHttpCode` 重复映射、`errorTypeToHttpCode` 冗余 match。
+
+### v1.2.3 — 模板与逻辑分层重构
+
+- **HTML/CSS/JS 全部移出 PHP**：新增 `src/Resources/views/errors/` 模板（`fallback.html`、`fallback-minimal.html`、`loop-guard.html`）与 `src/Resources/views/partials/` 片段（动态面板/SQL 分组/文件链接/空态/JSON 箭头/Tab），以及 `src/Resources/css/parent-iframe.css`、`src/Resources/js/parent-iframe.js`、`iframe-reporter.js`。PHP 中不再内嵌 heredoc 模板，统一经 `TemplateRenderer` 用 `{{ key }}` 占位替换。
+- **新增基础设施**：`Helpers\TemplateRenderer`（零依赖模板渲染+路径穿越校验）、`Helpers\ErrorPageRenderer`（统一错误页模板入口）、`Helpers\EnvHelper`（统一 `isDebug()`/`isProduction()`/`muteErrors()`）、`ErrorCatalog`（状态码标题/友好提示/表情/归一化单一来源）、`Helpers\EmergencyLogger`（日志写入与保留期清理，从 `EmergencyRenderer` 拆出）。
+- **消除重复实现**：各处理器/渲染器统一委托 `ErrorCatalog` 与 `EnvHelper`；`ExceptionCodeTrait` 删除重复 codeMap/emoji 表；`TraceResponseTrait` 抽出 `wrapInlineScript`/`wrapInlineStyle`/`renderDynamicFragment` 并统一资源读取。
+- **稳健性**：`bootstrap.php` 模板渲染零依赖兜底；`AppEndTrait` 去除 Facade 依赖改用 Symfony Response；`EmergencyLogger` 不再向包自身目录写入日志；`TemplateRenderer` 剥离 Blade 注释避免泄露。
+
+### v1.2.2 — 错误提示页统一为深蓝科技风
+
+- 兜底错误页视觉与 `yoc/resources/views/errors/error.html` 保持一致：深蓝科技底色 `#0b1a2b`、流动光斑、缓慢旋转网格、四角描边毛玻璃卡片、柔光脉冲主文案、操作按钮（返回首页/刷新页面）。
+- 新增单一模板实现 `EmergencyRenderer::buildDeepBlueFallbackHtml()`（零外部依赖、全量 HTML 转义），供全部兜底路径复用，避免多份模板漂移。
+- 接入范围：`ExceptionCodeTrait::renderInlineFallbackResponse()` / `renderInlineFallback()`、`EmergencyRenderer::makeResponse()/render()/renderFallback()`、`bootstrap.php::_t_render()`、`FallbackExceptionHandler::renderMinimalError()/lastResortOutput()`、`InfiniteLoopGuard::getMinimalErrorHtml()`、`ExceptionNotifyTrait::lastResortOutput()`。
+- 低内存/极简路径（`renderMinimalError`、`InfiniteLoopGuard`）使用同风格静态版本（无动画与模糊），保证极限场景下仍一致且低开销。
+- 修复：`ExceptionCodeTrait` 缺少 `resolveHomeUrl()` 方法、`EmergencyRenderer::$obFloor` 未声明、`FallbackExceptionHandler` 极简模板缺少标题映射方法。
+
 ### v1.2.1 — PHP 8.6+ / Laravel 13 兼容与全面加固
 
 - PHP 8.6+ 兼容：异常 `getCode()` 可能为 string（自定义异常、PDOException 等），

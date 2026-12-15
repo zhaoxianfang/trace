@@ -186,7 +186,7 @@ trait RouteCollectorTrait
             return $analyzer->findRouteDefinition($controllerClass, $method, $compiledUri, $httpMethod);
         } catch (\Throwable $e) {
             // 路由文件分析失败不中断主流程
-            if (config('app.debug', false)) {
+            if (\zxf\Trace\Helpers\EnvHelper::isDebug()) {
                 error_log('[Trace] Route definition file resolution error: ' . $e->getMessage());
             }
             return null;

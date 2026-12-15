@@ -116,8 +116,10 @@ class Handle
     // 最大绑定参数数量
     protected int $maxBindings = 50;
 
-    // 全局标记：事件监听器是否已注册
-    protected static bool $eventListenersRegistered = false;
+    // 全局标记：SQL / 模型事件监听器是否已注册（各自独立，避免共享标志导致互相跳过）
+    protected static bool $sqlListenersRegistered = false;
+    protected static bool $modelListenersRegistered = false;
+    protected static bool $viewListenersRegistered = false;
 
     // 全局标记：当前正在处理的请求 ID
     protected static ?string $currentRequestId = null;
@@ -213,7 +215,7 @@ class Handle
      */
     protected function loadConfigLimits(): void
     {
-        $limits = config('trace.limits', []);
+        $limits = \zxf\Trace\Helpers\EnvHelper::config('limits', []);
         if (! is_array($limits)) {
             return;
         }
@@ -243,19 +245,7 @@ class Handle
      */
     protected function getMemoryLimitBytes(): int
     {
-        $limit = trim((string) ini_get('memory_limit'));
-        if ($limit === '' || $limit === '-1') {
-            return -1;
-        }
-        $last = strtolower($limit[strlen($limit) - 1]);
-        $value = (int) $limit;
-
-        return match ($last) {
-            'g' => $value * 1024 * 1024 * 1024,
-            'm' => $value * 1024 * 1024,
-            'k' => $value * 1024,
-            default => $value,
-        };
+        return \zxf\Trace\Helpers\EnvHelper::memoryLimitBytes();
     }
 
     /**
@@ -457,7 +447,7 @@ class Handle
             $message = self::$message;
             $exceptionContent = $this->getExceptionContent(self::$errObj ?? new \Exception($message)) ?: '';
 
-            $editor = $this->safeEditorProtocol((string) (config('trace.editor') ?? 'phpstorm'));
+            $editor = $this->safeEditorProtocol((string) \zxf\Trace\Helpers\EnvHelper::config('editor', 'phpstorm'));
             $exception = [
                 'message' => $message,
                 'line' => $line,
@@ -477,7 +467,7 @@ class Handle
             $hasParseError = $exceptionObj instanceof ParseError;
             $exceptionString = $this->getExceptionContent($exceptionObj) ?: '';
             $fileName = $this->getFilePath($exceptionObj->getFile());
-            $editor = $this->safeEditorProtocol((string) (config('trace.editor') ?? 'phpstorm'));
+            $editor = $this->safeEditorProtocol((string) \zxf\Trace\Helpers\EnvHelper::config('editor', 'phpstorm'));
             // Throwable::getCode() 在 PHP 中可能返回 string/float（如 PDOException 的 SQLSTATE 字符串），
             // 不能直接用于 int 约束字段或算术比较，统一安全转换为 int
             $exception = [
@@ -548,7 +538,7 @@ class Handle
         try {
             $this->traceEndHandle($trace);
         } catch (Throwable $e) {
-            if (config('app.debug', false)) {
+            if (\zxf\Trace\Helpers\EnvHelper::isDebug()) {
                 error_log('[Trace] traceEndHandle failed: ' . $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine());
             }
             return '';
@@ -560,25 +550,6 @@ class Handle
         }
 
         return '';
-    }
-
-    /**
-     * 安全判断当前是否为生产环境（应用未完成引导时按生产环境处理，避免泄露调试信息）
-     */
-    protected function isProductionEnvironment(): bool
-    {
-        try {
-            if ($this->app && method_exists($this->app, 'environment')) {
-                $environment = $this->app->environment();
-                if (is_string($environment) && $environment !== '') {
-                    return strtolower($environment) === 'production';
-                }
-                return (bool) $this->app->environment('production');
-            }
-        } catch (\Throwable) {
-        }
-
-        return true;
     }
 
     /**
@@ -661,25 +632,7 @@ class Handle
             return '';
         }
 
-        $basePath = function_exists('base_path') ? (string) (base_path() ?: '') : '';
-
-        // 防御：base_path 为空时无法做相对化，直接原样返回
-        if ($basePath === '') {
-            return $file;
-        }
-
-        $realBase = realpath($basePath);
-        $realFile = realpath($file);
-        if ($realBase !== false && $realFile !== false && str_starts_with($realFile, $realBase . DIRECTORY_SEPARATOR)) {
-            return ltrim(substr($realFile, strlen($realBase)), DIRECTORY_SEPARATOR);
-        }
-
-        $normalizedBase = rtrim($basePath, '/\\') . DIRECTORY_SEPARATOR;
-        if (str_starts_with($file, $normalizedBase)) {
-            return substr($file, strlen($normalizedBase));
-        }
-
-        return $file;
+        return \zxf\Trace\Helpers\EnvHelper::relativePath($file);
     }
 
     /**

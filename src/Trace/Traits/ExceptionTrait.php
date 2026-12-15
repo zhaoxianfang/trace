@@ -6,6 +6,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Response;
 use ParseError;
 use Throwable;
+use zxf\Trace\ErrorCatalog;
 
 /**
  * 异常处理Trait
@@ -52,10 +53,14 @@ trait ExceptionTrait
         self::$message = '出错啦!';
         self::$errObj = null;
 
-        self::$initErr = true;
-        self::$isSysErr = self::isSystemException($e);
         $this->setStatusCode($e);
+        self::$isSysErr = self::isSystemException($e);
+        // 先确定 isUserErr / isSysErr，再计算友好消息，
+        // 否则 setErrorMessage() 读到的永远是上一轮异常残留的标志位
         $this->setErrorMessage($e);
+        // setError() 内部以 initErr 作为递归守卫，必须在调用它之前置位，
+        // 否则会形成 initError → setError → initError 的无限递归。
+        self::$initErr = true;
         $this->setError($e);
 
         // 存储当前异常信息，供 Handle::output() 方法使用
@@ -93,7 +98,11 @@ trait ExceptionTrait
     /**
      * 写入错误日志
      *
-     * 注意：检查 request 是否可用，避免在非 HTTP 环境下出错
+     * 优先使用 Laravel 日志通道（Log facade / logger()），
+     * 框架不可用或写入失败时退回系统 error_log，保证任何环境都不静默丢失日志。
+     *
+     * 注意：不再把 `log_already_recorded` 写回请求参数（旧实现会污染输入、且可被
+     * 用户请求参数伪造）；去重标记由 TraceExceptionHandler 存放在 request attributes。
      *
      * @param  Throwable  $e  异常对象
      */
@@ -103,27 +112,37 @@ trait ExceptionTrait
             $this->initError($e);
         }
         $message = self::$isSysErr ? (string) $e->getMessage() : self::$message;
+        $context = [
+            'exception' => get_class($e),
+            'code' => self::$code,
+            'file' => $e->getFile(),
+            'line' => $e->getLine(),
+        ];
 
-        // 标记日志已经被记录过了（仅在 HTTP 环境下）
+        // 1. 优先走 Laravel 日志系统（支持多通道、结构化上下文、日志轮转与集中采集）
         try {
-            if (app()->bound('request') && request()) {
-                request()->merge(['log_already_recorded' => true]);
+            if (function_exists('app') && app()->bound('log')) {
+                app('log')->error('[Trace] ' . $message, $context);
+                return;
             }
-        } catch (\Throwable) {
-            // 静默处理，不影响日志记录
+        } catch (Throwable) {
+            // 日志系统不可用，退回 error_log
         }
 
-        // 记录异常日志
-        // try {
-        //     Log::error('[异常]:'.$message, self::$content);
-        // } catch (Throwable $err) {
-        //     // 写入本地文件日志
-        //     try {
-        //         Log::channel('stack')->error('[异常]:'.$message, self::$content);
-        //     } catch (\Throwable) {
-        //         // 静默处理，避免无限循环
-        //     }
-        // }
+        // 2. 兜底：系统 error_log（不依赖框架，单行输出避免日志注入）
+        try {
+            $line = str_replace(["\r", "\n"], ' ', sprintf(
+                '[%s] [Trace] %s | %s:%d | %s',
+                date('Y-m-d H:i:s'),
+                $message,
+                $e->getFile(),
+                $e->getLine(),
+                get_class($e)
+            ));
+            @error_log($line);
+        } catch (Throwable) {
+            // 静默处理，避免日志失败反过来打断异常处理流程
+        }
     }
 
     /**
@@ -131,27 +150,9 @@ trait ExceptionTrait
      */
     protected function setStatusCode(Throwable $e): int
     {
-        if (! self::$initErr) {
-            $this->initError($e);
-        }
-
-        $exceptionCode = self::normalizeExceptionCode($e->getCode());
-
-        // 特定异常的状态码映射
-        $statusCode = match (true) {
-            $e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface => $e->getStatusCode(),// 如果是 HTTP 异常，使用其状态码
-            $e instanceof \Illuminate\Auth\AuthenticationException => 401,
-            $e instanceof \Illuminate\Auth\Access\AuthorizationException => 403,
-            $e instanceof \Illuminate\Database\Eloquent\ModelNotFoundException => 404,
-            $e instanceof \Illuminate\Validation\ValidationException => 422,
-            $e instanceof \Illuminate\Database\QueryException && str_contains($e->getMessage(), 'Duplicate entry') => 409,
-            // 仅当异常 code 是合法 HTTP 状态码时才采用，业务错误码（如 1001 / 0 / 负数）不回退到响应状态码
-            $exceptionCode >= 100 && $exceptionCode <= 599 => $exceptionCode,
-            default => 500,
-        };
-
-        // 最终再做一次范围收敛，确保不会出现越界状态码
-        self::$code = $statusCode >= 100 && $statusCode <= 599 ? (int) $statusCode : 500;
+        // 统一委托 ErrorCatalog::statusForException()（与 CustomExceptionHandler、
+        // TraceExceptionHandler、FallbackExceptionHandler 共用同一套映射）
+        self::$code = ErrorCatalog::statusForException($e);
 
         return self::$code;
     }
@@ -191,18 +192,7 @@ trait ExceptionTrait
      */
     protected function isProductionEnvironment(): bool
     {
-        try {
-            if (function_exists('app')) {
-                $environment = app()->environment();
-                if (is_string($environment) && $environment !== '') {
-                    return strtolower($environment) === 'production';
-                }
-                return (bool) app()->environment('production');
-            }
-        } catch (\Throwable) {
-        }
-
-        return true;
+        return \zxf\Trace\Helpers\EnvHelper::isProduction();
     }
 
     /**
@@ -210,11 +200,41 @@ trait ExceptionTrait
      */
     protected function isDebugEnabled(): bool
     {
-        try {
-            if (function_exists('config')) {
-                return (bool) config('app.debug', false);
-            }
-        } catch (\Throwable) {
+        return \zxf\Trace\Helpers\EnvHelper::isDebug();
+    }
+
+    /**
+     * 判断请求是否应按 JSON / API 方式响应错误
+     *
+     * 统一口径（TraceExceptionHandler / CustomExceptionHandler / FallbackExceptionHandler 共用）：
+     * - ValidationException / AuthenticationException 一律 JSON（Laravel 语义）
+     * - Request::expectsJson() 为真（Accept: application/json / X-Requested-With: XMLHttpRequest）
+     * - 路径命中 api/*
+     * - 非 GET 请求（POST/PUT/PATCH/DELETE 通常为写接口）
+     *
+     * @param  mixed  $request  Request 对象或 null
+     * @param  Throwable|null  $e  当前异常
+     */
+    public function isApiOrJsonRequest($request, ?Throwable $e = null): bool
+    {
+        if ($e instanceof \Illuminate\Validation\ValidationException
+            || $e instanceof \Illuminate\Auth\AuthenticationException
+        ) {
+            return true;
+        }
+
+        if (! is_object($request)) {
+            return false;
+        }
+
+        if (method_exists($request, 'expectsJson') && $request->expectsJson()) {
+            return true;
+        }
+        if (method_exists($request, 'is') && $request->is('api/*')) {
+            return true;
+        }
+        if (method_exists($request, 'isMethod') && ! $request->isMethod('get')) {
+            return true;
         }
 
         return false;
@@ -357,48 +377,6 @@ trait ExceptionTrait
         return $customRes;
     }
 
-    /**
-     * 显示退出消息（模块处理器返回字符串时的兜底输出）
-     *
-     * 兼容 CLI 与 Web 环境，输出前清理缓冲区并结束进程，避免错误内容与框架输出叠加。
-     *
-     * @param Throwable $e
-     */
-    public function showExitMessage(Throwable $e): never
-    {
-        $message = $e->getMessage() !== '' ? $e->getMessage() : 'Unknown error';
-
-        // 清理输出缓冲，避免残留内容污染响应（最多 20 层）
-        if (function_exists('ob_get_level')) {
-            $level = ob_get_level();
-            $guard = 0;
-            while ($level > 0 && $guard < 20) {
-                @ob_end_clean();
-                $newLevel = ob_get_level();
-                if ($newLevel === $level) {
-                    break;
-                }
-                $level = $newLevel;
-                $guard++;
-            }
-        }
-
-        @ini_set('display_errors', '0');
-
-        if (PHP_SAPI === 'cli') {
-            fwrite(STDERR, "[Trace] {$message}\n");
-        } elseif (! headers_sent()) {
-            $code = self::$code >= 100 && self::$code <= 599 ? self::$code : 500;
-            http_response_code($code);
-            header('Content-Type: text/plain; charset=utf-8');
-            echo htmlspecialchars($message, ENT_QUOTES, 'UTF-8');
-        } else {
-            echo htmlspecialchars($message, ENT_QUOTES, 'UTF-8');
-        }
-
-        exit(1);
-    }
-
     private function getModuleName(): string
     {
         $moduleName = get_trace_module_name();
@@ -536,40 +514,10 @@ trait ExceptionTrait
     }
 
     /**
-     * 获取相对于项目根目录的路径
-     *
-     * @param string $path 绝对路径
-     * @return string 相对路径
+     * 获取相对于项目根目录的路径（委托 EnvHelper::relativePath 单一实现）
      */
     protected function getRelativePath(string $path): string
     {
-        if ($path === '') {
-            return '';
-        }
-
-        $basePath = base_path() ?: '';
-
-        // 防御：base_path 为空时无法做相对化，直接原样返回
-        if ($basePath === '') {
-            return $path;
-        }
-
-        $normalizedBase = rtrim($basePath, '/\\') . DIRECTORY_SEPARATOR;
-        if (str_starts_with($path, $basePath) && ! str_starts_with($path, $normalizedBase)) {
-            // 仅前缀相同（如 /app 与 /app2）不视为项目内路径
-            if ($path !== rtrim($basePath, '/\\')) {
-                return $path;
-            }
-        }
-        if (str_starts_with($path, $basePath)) {
-            return substr($path, strlen($normalizedBase));
-        }
-
-        // 堆栈字符串：将项目内路径逐行替换为相对路径
-        if (str_contains($path, "\n")) {
-            return str_replace($normalizedBase, '', str_replace($basePath . '/', '', $path));
-        }
-
-        return $path;
+        return \zxf\Trace\Helpers\EnvHelper::relativePath($path);
     }
 }
