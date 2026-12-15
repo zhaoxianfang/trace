@@ -51,6 +51,16 @@ class InfiniteLoopGuard
     private static bool $shutdownRegistered = false;
 
     /**
+     * 初始输出缓冲层级（清理时保留宿主/测试框架自身的缓冲层）
+     */
+    private static ?int $obFloor = null;
+
+    /**
+     * 上一次执行的启动标记（用于区分“长驻进程”与“当前请求”的时间基准）
+     */
+    private static ?string $processToken = null;
+
+    /**
      * 初始化防护器
      */
     public static function init(): void
@@ -59,27 +69,19 @@ class InfiniteLoopGuard
             self::$startTime = microtime(true);
         }
 
-        // 注册 shutdown 函数来处理超时/内存错误
-        if (!self::$shutdownRegistered) {
+        // 注册 shutdown 函数来处理超时/内存错误（只注册一次）
+        if (! self::$shutdownRegistered) {
             register_shutdown_function([self::class, 'handleShutdown']);
             self::$shutdownRegistered = true;
         }
 
-        // 设置内存限制监控（保留 5MB 缓冲）
+        // 内存告警：仅记录日志，不中断执行（真正耗尽由 handleShutdown 处理）
         $memoryLimit = self::getMemoryLimitBytes();
-        if ($memoryLimit > 0) {
-            $safeLimit = $memoryLimit - (5 * 1024 * 1024); // 5MB 缓冲
-            if ($safeLimit > 0) {
-                // 内存告警：仅记录日志，不中断执行。
-                // 说明：在 enter() 的首次 init() 时内存可能已接近限制（例如页面渲染
-                // 本身已占用大量内存），若此处直接 exit(1) 会破坏正常的调试面板渲染流程。
-                // 真正的内存耗尽由 handleShutdown() 在 PHP 抛出致命错误时统一处理。
-                if (function_exists('memory_get_usage')) {
-                    $currentMemory = memory_get_usage(true);
-                    if ($currentMemory > $safeLimit * 0.95) {
-                        @error_log("[InfiniteLoopGuard] 内存使用接近限制: " . $currentMemory . " / " . $memoryLimit);
-                    }
-                }
+        if ($memoryLimit > 0 && function_exists('memory_get_usage')) {
+            $safeLimit = $memoryLimit - (5 * 1024 * 1024);
+            $currentMemory = memory_get_usage(true);
+            if ($safeLimit > 0 && $currentMemory > $safeLimit * 0.95) {
+                @error_log('[InfiniteLoopGuard] 内存使用接近限制: ' . $currentMemory . ' / ' . $memoryLimit);
             }
         }
     }
@@ -102,7 +104,7 @@ class InfiniteLoopGuard
         }
 
         // 检查方法调用次数
-        if (!isset(self::$methodCallCount[$method])) {
+        if (! isset(self::$methodCallCount[$method])) {
             self::$methodCallCount[$method] = 0;
         }
         self::$methodCallCount[$method]++;
@@ -141,14 +143,14 @@ class InfiniteLoopGuard
     /**
      * 执行方法（自动包装进入和退出）
      *
-     * @param string $method 方法名
-     * @param callable $callback 要执行的回调
-     * @param mixed ...$args 参数
+     * @param  string  $method  方法名
+     * @param  callable  $callback  要执行的回调
+     * @param  mixed  ...$args  参数
      * @return mixed
      */
     public static function execute(string $method, callable $callback, ...$args)
     {
-        if (!self::enter($method)) {
+        if (! self::enter($method)) {
             throw new \RuntimeException("死循环防护: {$method} 被阻止");
         }
 
@@ -171,7 +173,7 @@ class InfiniteLoopGuard
 
         // 只处理致命错误
         $fatalErrors = [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR];
-        if (!in_array($error['type'], $fatalErrors, true)) {
+        if (! in_array($error['type'], $fatalErrors, true)) {
             return;
         }
 
@@ -179,22 +181,26 @@ class InfiniteLoopGuard
         $isMemoryError = str_contains($error['message'], 'Allowed memory size');
         $isTimeoutError = str_contains($error['message'], 'Maximum execution time');
 
-        if ($isMemoryError || $isTimeoutError) {
-            $code = $isMemoryError ? 507 : 504;
-            $message = $isMemoryError ? '服务器内存不足' : '请求处理超时';
-
-            // 清除输出缓冲
-            self::cleanOutputBuffers();
-
-            // 发送错误响应
-            if (!headers_sent()) {
-                http_response_code($code);
-                header('Content-Type: text/html; charset=utf-8');
-            }
-
-            // 使用最小化的错误输出
-            echo self::getMinimalErrorHtml($code, $message);
+        if (! $isMemoryError && ! $isTimeoutError) {
+            return;
         }
+
+        // 若已有其他处理器渲染了错误页（输出已发送），不覆盖
+        if (headers_sent()) {
+            return;
+        }
+
+        $code = $isMemoryError ? 507 : 504;
+        $message = $isMemoryError ? '服务器内存不足' : '请求处理超时';
+
+        // 清除输出缓冲
+        self::cleanOutputBuffers();
+
+        // 发送错误响应
+        http_response_code($code);
+        header('Content-Type: text/html; charset=utf-8');
+
+        echo self::getMinimalErrorHtml($code, $message);
     }
 
     /**
@@ -202,7 +208,7 @@ class InfiniteLoopGuard
      */
     private static function getMinimalErrorHtml(int $code, string $message): string
     {
-        $safeMessage = htmlspecialchars($message, ENT_QUOTES, 'UTF-8');
+        $safeMessage = htmlspecialchars($message, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 
         return <<<HTML
 <!DOCTYPE html>
@@ -240,7 +246,7 @@ HTML;
         // 清除所有输出缓冲
         self::cleanOutputBuffers();
 
-        if (!headers_sent()) {
+        if (! headers_sent()) {
             http_response_code($code);
             header('Content-Type: text/html; charset=utf-8');
         }
@@ -259,9 +265,19 @@ HTML;
      */
     private static function cleanOutputBuffers(): void
     {
+        if (self::$obFloor === null) {
+            self::$obFloor = ob_get_level();
+        }
         $level = ob_get_level();
-        for ($i = 0; $i < $level && $i < 10; $i++) {
+        $guard = 0;
+        while ($level > self::$obFloor && $guard < 10) {
             @ob_end_clean();
+            $newLevel = ob_get_level();
+            if ($newLevel === $level) {
+                break;
+            }
+            $level = $newLevel;
+            $guard++;
         }
     }
 
@@ -275,7 +291,7 @@ HTML;
             return -1; // 无限制
         }
 
-        $limit = trim($limit);
+        $limit = trim((string) $limit);
         if ($limit === '') {
             return -1; // 无法解析，视为无限制
         }
@@ -286,7 +302,7 @@ HTML;
             'g' => $value * 1024 * 1024 * 1024,
             'm' => $value * 1024 * 1024,
             'k' => $value * 1024,
-            default => $value,
+            default => $value > 0 ? $value : -1,
         };
     }
 
@@ -305,7 +321,7 @@ HTML;
      */
     public static function setMaxRecursionDepth(int $depth): void
     {
-        self::$maxRecursionDepth = $depth;
+        self::$maxRecursionDepth = max(1, $depth);
     }
 
     /**
@@ -313,6 +329,6 @@ HTML;
      */
     public static function setMaxExecutionTime(float $seconds): void
     {
-        self::$maxExecutionTime = $seconds;
+        self::$maxExecutionTime = max(0.1, $seconds);
     }
 }

@@ -18,7 +18,7 @@
             {!! \zxf\Trace\Helpers\JsonRenderer::renderNode($data) !!}
         </div>
     @else
-        <span class="trace-json-value">{{ $data }}</span>
+        <span class="trace-json-value">{{ is_scalar($data) || $data === null ? $data : get_debug_type($data) }}</span>
     @endif
 @endif
 

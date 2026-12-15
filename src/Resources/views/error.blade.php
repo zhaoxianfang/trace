@@ -107,12 +107,16 @@ html,body{height:100%;overflow:hidden}
 
   <div class="bx">
     @php
-    $cv=$code??500;$cc=$cv>=500?'e5':($cv>=400?'e4':'e3');
-    $tv=$title??(isset($exception)?class_basename(get_class($exception)):'Error');
+    $cv = (int) ($code ?? 500);
+    if ($cv < 100 || $cv > 599) { $cv = 500; }
+    $cc=$cv>=500?'e5':($cv>=400?'e4':'e3');
+    $tv=$title??(isset($exception) && is_object($exception)?class_basename(get_class($exception)):'Error');
     $mv=$message??'处理请求时发生错误';
-    $isDb=$isDebug??config('app.debug',false);
-    $rid=$requestId??substr(md5(uniqid()),0,12);$ts=$timestamp??date('Y-m-d H:i:s');
+    $isDb=(bool) ($isDebug??config('app.debug',false));
+    $rid=$requestId??substr(bin2hex(random_bytes(6)),0,12);$ts=$timestamp??date('Y-m-d H:i:s');
     $cat=$category??'';
+    $traceId = is_object($exception) ? substr(md5((string) $rid), 0, 8) : '';
+    $safeEditor = preg_match('/^[a-zA-Z][a-zA-Z0-9+.-]*$/', (string) config('trace.editor','phpstorm')) ? (string) config('trace.editor','phpstorm') : 'phpstorm';
     $cls=match(true){
       str_contains($cat,'MEMORY')||str_contains($cat,'EXHAUSTED')||str_contains($cat,'RECURSION')||str_contains($cat,'NESTING')=>'mm',
       str_contains($cat,'TIMEOUT')||str_contains($cat,'TIME')=>'tt',
@@ -126,8 +130,11 @@ html,body{height:100%;overflow:hidden}
     <h1>{{$tv}}</h1>
     <p class="ms">{{$mv}}</p>
     <div class="ac">
-      @php $cu = config('trace.contact_url', ''); @endphp
-      @if(!empty($cu))
+      @php
+        $cu = (string) config('trace.contact_url', '');
+        $cu = preg_match('#^(https?://|mailto:|tel:/+)#i', $cu) ? $cu : '';
+      @endphp
+      @if($cu !== '')
       <a href="{{$cu}}" class="btn bs" target="_blank"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>联系我们</a>
       @endif
       <a href="{{url('/')}}" class="btn bp"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>返回首页</a>
@@ -138,17 +145,17 @@ html,body{height:100%;overflow:hidden}
     @if($isDb && isset($list) && is_array($list))
     <div class="db">
       <div class="dh" onclick="tog(this)"><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg> 调试信息</span><span class="to">▼</span></div>
-      <div class="db-b">@foreach($list as $it)<div class="di"><div class="dl">{{$it['label']??''}}</div><div class="dv">@if(($it['type']??'')==='code_html')<pre>{!!$it['value']??''!!}</pre>@elseif(($it['type']??'')==='code')<pre><code>{{$it['value']??''}}</code></pre>@elseif(($it['type']??'')==='debug_file')@php $ed=$it['editor']??config('trace.editor','phpstorm');$f=$it['file']??'';$ln=$it['line']??1;@endphp<a href="{{$ed}}://open?file={{urlencode($f)}}&line={{$ln}}" style="color:#7f9cf5;text-decoration:none;padding:5px 12px;background:rgba(102,126,234,.08);border-radius:8px;font-size:13px;display:inline-flex;align-items:center;gap:5px;transition:all .3s" onmouseover="this.style.background='rgba(102,126,234,.18)';this.style.color='#a78bfa'" onmouseout="this.style.background='rgba(102,126,234,.08)';this.style.color='#7f9cf5'"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>{{$it['value']??$f}}</a>@else{{is_string($it['value']??'')?$it['value']:json_encode($it['value'],JSON_UNESCAPED_UNICODE)}}@endif</div></div>@endforeach</div>
+      <div class="db-b">@foreach($list as $it)@if(!is_array($it))@continue @endif<div class="di"><div class="dl">{{$it['label']??''}}</div><div class="dv">@if(($it['type']??'')==='code_html')<pre>{!!$it['value']??''!!}</pre>@elseif(($it['type']??'')==='code')<pre><code>{{is_string($it['value']??'')?$it['value']:json_encode($it['value']??'',JSON_UNESCAPED_UNICODE|JSON_INVALID_UTF8_SUBSTITUTE)}}</code></pre>@elseif(($it['type']??'')==='debug_file')@php $ed=$it['editor']??$safeEditor;$ed=preg_match('/^[a-zA-Z][a-zA-Z0-9+.-]*$/',(string)$ed)?$ed:'phpstorm';$f=$it['file']??'';$ln=(int)($it['line']??1);@endphp<a href="{{$ed}}://open?file={{rawurlencode((string)$f)}}&line={{$ln}}" style="color:#7f9cf5;text-decoration:none;padding:5px 12px;background:rgba(102,126,234,.08);border-radius:8px;font-size:13px;display:inline-flex;align-items:center;gap:5px;transition:all .3s" onmouseover="this.style.background='rgba(102,126,234,.18)';this.style.color='#a78bfa'" onmouseout="this.style.background='rgba(102,126,234,.08)';this.style.color='#7f9cf5'"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>{{$it['value']??$f}}</a>@else{{is_string($it['value']??'')?$it['value']:json_encode($it['value']??'',JSON_UNESCAPED_UNICODE|JSON_INVALID_UTF8_SUBSTITUTE)}}@endif</div></div>@endforeach</div>
     </div>
     @endif
 
     @if($isDb && isset($exception) && is_object($exception))
-    @php $exEditor = config('trace.editor', 'phpstorm'); $exFile = $exception->getFile(); $exLine = $exception->getLine(); @endphp
+    @php $exEditor = $safeEditor; $exFile = $exception->getFile(); $exLine = (int) $exception->getLine(); $basePath = function_exists('base_path') ? (string) base_path() : ''; @endphp
     <div class="db" style="margin-top:16px">
       <div class="dh" onclick="tog(this)"><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg> 异常详情</span><span class="to">▼</span></div>
       <div class="db-b">
         <div class="di"><div class="dl">异常类</div><div class="dv">{{get_class($exception)}}</div></div>
-        <div class="di"><div class="dl">文件</div><div class="dv"><a href="{{$exEditor}}://open?file={{urlencode($exFile)}}&line={{$exLine}}" style="color:#7f9cf5;text-decoration:none;padding:5px 12px;background:rgba(102,126,234,.08);border-radius:8px;font-size:13px;display:inline-flex;align-items:center;gap:5px;transition:all .3s" onmouseover="this.style.background='rgba(102,126,234,.18)';this.style.color='#a78bfa'" onmouseout="this.style.background='rgba(102,126,234,.08)';this.style.color='#7f9cf5'"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>{{str_replace(base_path(), '', $exFile)}}:{{$exLine}}</a></div></div>
+        <div class="di"><div class="dl">文件</div><div class="dv"><a href="{{$exEditor}}://open?file={{rawurlencode((string)$exFile)}}&line={{$exLine}}" style="color:#7f9cf5;text-decoration:none;padding:5px 12px;background:rgba(102,126,234,.08);border-radius:8px;font-size:13px;display:inline-flex;align-items:center;gap:5px;transition:all .3s" onmouseover="this.style.background='rgba(102,126,234,.18)';this.style.color='#a78bfa'" onmouseout="this.style.background='rgba(102,126,234,.08)';this.style.color='#7f9cf5'"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>{{$basePath !== '' ? str_replace($basePath, '', (string) $exFile) : $exFile}}:{{$exLine}}</a></div></div>
         <div class="di"><div class="dl">堆栈 <span style="color:rgba(255,255,255,.3)">(仅调试)</span></div><div class="dv"><pre>{{$exception->getTraceAsString()}}</pre></div></div>
       </div>
     </div>

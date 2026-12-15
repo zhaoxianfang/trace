@@ -27,12 +27,14 @@ trait RouteCollectorTrait
      */
     private function getRouteInfo(bool $hasParseError): array
     {
-        $route = $this->router->current();
+        $route = $this->router ? $this->router->current() : null;
         if (! $route instanceof \Illuminate\Routing\Route) {
             return [];
         }
 
-        $uri = head($route->methods()) . ' ' . $route->uri();
+        $methods = $route->methods();
+        $primaryMethod = $methods[0] ?? 'GET';
+        $uri = $primaryMethod . ' ' . $route->uri();
         $action = $route->getAction();
         $result = [
             'uri' => $uri ?: '-',
@@ -44,7 +46,7 @@ trait RouteCollectorTrait
         if (! $hasParseError) {
             // 语法错误无法执行这个代码段
             if (str_contains($controller, '@')) {
-                [$ctrlClass, $method] = explode('@', $controller);
+                [$ctrlClass, $method] = explode('@', $controller, 2);
                 $reflector = $this->getReflectionMethod($ctrlClass, $method);
                 if ($reflector) {
                     $displayText = $this->getFilePath($reflector->getFileName()) . '#' . $reflector->getStartLine() . '-' . $reflector->getEndLine();
@@ -58,7 +60,7 @@ trait RouteCollectorTrait
                     ];
 
                     // 新增：解析路由定义文件位置
-                    $routeDef = $this->resolveRouteDefinitionFile($ctrlClass, $method, $route->uri(), head($route->methods()));
+                    $routeDef = $this->resolveRouteDefinitionFile($ctrlClass, $method, $route->uri(), $primaryMethod);
                     if ($routeDef !== null) {
                         $routeDisplayText = $this->getFilePath($routeDef['file']) . '#' . $routeDef['start_line'] . '-' . $routeDef['end_line'];
                         $result['route_file'] = [
@@ -110,7 +112,7 @@ trait RouteCollectorTrait
                         ];
 
                         // 新增：解析路由定义文件位置
-                        $routeDef = $this->resolveRouteDefinitionFile($controller, 'render', $route->uri(), head($route->methods()));
+                        $routeDef = $this->resolveRouteDefinitionFile($controller, 'render', $route->uri(), $primaryMethod);
                         if ($routeDef !== null) {
                             $routeDisplayText = $this->getFilePath($routeDef['file']) . '#' . $routeDef['start_line'] . '-' . $routeDef['end_line'];
                             $result['route_file'] = [
@@ -128,8 +130,9 @@ trait RouteCollectorTrait
                 }
             }
         } else {
-            // 截取$controller 字符串里 @ 符号前面的字符串
-            $result['controller'] = substr($controller, 0, strrpos($controller, '@'));
+            // 截取 $controller 字符串里 @ 符号前面的字符串（无 @ 时保留原值）
+            $atPos = strrpos($controller, '@');
+            $result['controller'] = $atPos !== false ? substr($controller, 0, $atPos) : $controller;
             unset($result['uses']);
         }
 
@@ -138,9 +141,14 @@ trait RouteCollectorTrait
         foreach ($parametersObj as $param) {
             if (is_object($param)) {
                 if (method_exists($param, 'getRouteKey')) {
-                    $parameters[] = get_class($param) . ':[' . $param->getRouteKeyName() . ':' . $param->getRouteKey() . ']';
+                    $keyName = method_exists($param, 'getRouteKeyName') ? (string) $param->getRouteKeyName() : 'id';
+                    $routeKey = $param->getRouteKey();
+                    if (is_object($routeKey) && method_exists($routeKey, '__toString')) {
+                        $routeKey = (string) $routeKey;
+                    }
+                    $parameters[] = get_class($param) . ':[' . $keyName . ':' . (is_scalar($routeKey) ? $routeKey : '') . ']';
                 } else {
-                    $parameters[] = collect($param)->toArray();
+                    $parameters[] = get_object_vars($param);
                 }
             } else {
                 $parameters[] = $param;
@@ -151,7 +159,7 @@ trait RouteCollectorTrait
         }
 
         $result['middleware'] = implode(', ', $route->middleware());
-        $result['action'] = $route->getActionMethod();
+        $result['action'] = (string) $route->getActionMethod();
 
         return $result;
     }

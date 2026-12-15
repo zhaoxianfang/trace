@@ -2,7 +2,6 @@
 
 namespace zxf\Trace\Traits;
 
-use JetBrains\PhpStorm\NoReturn;
 use Throwable;
 
 /**
@@ -10,16 +9,22 @@ use Throwable;
  */
 trait ExceptionNotifyTrait
 {
-    #[NoReturn]
-    public function showExitMessage(Throwable $e): void
+    public function showExitMessage(Throwable $e): never
     {
-        $code = (int) (self::$code ?? 500);
+        $code = $this->normalizeHttpCode(self::$code ?? 500);
         $rawMessage = self::$isSysErr ? $e->getMessage() : self::$message;
-        $message = htmlspecialchars($rawMessage, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $message = htmlspecialchars((string) $rawMessage, ENT_QUOTES | ENT_HTML5, 'UTF-8');
         $debugInfo = '';
 
-        if (config('app.debug')) {
-            $basePath = base_path() ?: '';
+        $isDebug = false;
+        try {
+            $isDebug = (bool) config('app.debug', false);
+        } catch (\Throwable) {
+            $isDebug = false;
+        }
+
+        if ($isDebug) {
+            $basePath = function_exists('base_path') ? (string) (base_path() ?: '') : '';
             $errFile = htmlspecialchars(str_replace($basePath, '', $e->getFile()).':'.$e->getLine().' (行)', ENT_QUOTES | ENT_HTML5, 'UTF-8');
             $debugInfo .= "<p>[异常提示]:</p>";
             $debugInfo .= "<p>➤ [异常文件]:{$errFile}</p>";
@@ -33,7 +38,12 @@ trait ExceptionNotifyTrait
             }
         }
 
-        $title = config('app.name', '系统错误');
+        $title = '系统错误';
+        try {
+            $title = (string) config('app.name', '系统错误');
+        } catch (\Throwable) {
+            $title = '系统错误';
+        }
 
         // 尝试使用 Blade 视图
         try {
@@ -49,7 +59,8 @@ trait ExceptionNotifyTrait
                         'title' => $title,
                     ])->render();
                     
-                    exit($html);
+                    echo $html;
+                    exit(1);
                 }
             }
         } catch (\Throwable $viewError) {
@@ -66,12 +77,13 @@ trait ExceptionNotifyTrait
                         'title' => $title,
                         'message' => $message,
                         'emoji' => '💥',
-                        'showDebug' => config('app.debug', false),
+                        'showDebug' => $isDebug,
                         'requestId' => $this->generateRequestId(),
                         'timestamp' => date('Y-m-d H:i:s'),
                     ])->render();
                     
-                    exit($html);
+                    echo $html;
+                    exit(1);
                 }
             }
         } catch (\Throwable $viewError) {
@@ -91,12 +103,15 @@ trait ExceptionNotifyTrait
     {
         try {
             if (function_exists('request') && request()) {
-                return request()->header('X-Request-ID', substr(md5(uniqid('', true)), 0, 12));
+                $header = (string) request()->header('X-Request-ID', '');
+                if ($header !== '' && preg_match('/^[A-Za-z0-9._-]{1,64}$/', $header)) {
+                    return $header;
+                }
             }
         } catch (\Throwable $e) {
             // 忽略请求获取错误
         }
-        return substr(md5(uniqid('', true)), 0, 12);
+        return substr(bin2hex(random_bytes(6)), 0, 12);
     }
 
     /**
@@ -106,10 +121,10 @@ trait ExceptionNotifyTrait
      * @param string $message
      * @param string $title
      */
-    #[NoReturn]
-    private function lastResortOutput(int $code, string $message, string $title): void
+    private function lastResortOutput(int $code, string $message, string $title): never
     {
         $safeTitle = htmlspecialchars($title, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $safeMessage = htmlspecialchars($message, ENT_QUOTES | ENT_HTML5, 'UTF-8');
         
         echo <<<HTML
 <!DOCTYPE html>
@@ -130,7 +145,7 @@ trait ExceptionNotifyTrait
     <div class="box">
         <h1>{$code}</h1>
         <p><strong>{$safeTitle}</strong></p>
-        <p>{$message}</p>
+        <p>{$safeMessage}</p>
         <p><a href="/">返回首页</a></p>
     </div>
 </body>

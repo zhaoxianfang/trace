@@ -3,7 +3,6 @@
 namespace zxf\Trace;
 
 use Illuminate\Contracts\Debug\ExceptionHandler;
-use Illuminate\Support\Facades\Request;
 use ParseError;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
@@ -47,8 +46,8 @@ class TraceExceptionHandler implements ExceptionHandler
         // （防止常驻进程下 reportedHashes 无限累积导致 OOM）
         try {
             $configured = config('trace.limits.max_reported_exceptions');
-            if (is_int($configured) && $configured > 0) {
-                $this->maxReportedExceptions = $configured;
+            if (is_numeric($configured) && (int) $configured > 0) {
+                $this->maxReportedExceptions = (int) $configured;
             }
         } catch (\Throwable) {
             // 配置读取失败时保留默认值，不影响主流程
@@ -66,15 +65,23 @@ class TraceExceptionHandler implements ExceptionHandler
     {
         try {
             if (app()->bound('trace')) {
-                $this->trace = app('trace');
-            } else {
-                // 如果 trace 服务不可用，创建一个最小实例
-                $this->trace = new Handle(app());
+                $trace = app('trace');
+                if ($trace instanceof Handle) {
+                    $this->trace = $trace;
+                    return;
+                }
             }
-        } catch (\Throwable $e) {
-            // 创建最小化的 Handle 实例作为回退
-            $this->trace = new class(app()) extends Handle {
-                public function __construct($app)
+        } catch (\Throwable) {
+            // 容器不可用时走下面的最小实例
+        }
+
+        // 如果 trace 服务不可用，创建一个最小实例（不依赖容器中的 router/request）
+        try {
+            $this->trace = new Handle(app());
+        } catch (\Throwable) {
+            // 创建最小化的 Handle 实例作为回退：不调用父类构造函数，避免依赖问题
+            $this->trace = new class extends Handle {
+                public function __construct()
                 {
                     // 不调用父类构造函数，避免依赖问题
                 }
@@ -128,7 +135,7 @@ class TraceExceptionHandler implements ExceptionHandler
 
             // 标记为已报告（值存储请求 ID，供 clearRequestExceptions 精确清理）
             $this->reportedHashes[$exceptionHash] = microtime(true);
-            self::$requestExceptionHashes[$requestExceptionHash] = $requestId;
+            self::$requestExceptionHashes[$requestExceptionHash] = $requestId !== '' ? $requestId : (string) microtime(true);
 
             // 防止常驻进程（Octane/Swoole）下静态哈希无限累积导致 OOM
             if (count(self::$requestExceptionHashes) > 5000) {
@@ -181,11 +188,12 @@ class TraceExceptionHandler implements ExceptionHandler
      */
     protected function performLogWrite(Throwable $e): void
     {
-        // 检查是否已经记录过
+        // 是否为已记录标记：使用容器内共享的 Handle 状态，而不是 request 参数
+        // （旧实现把 request()->has('log_already_recorded') 写回请求参数，属于逻辑错误且可被请求参数伪造）
         $logAlreadyRecorded = false;
         try {
             if (app()->bound('request') && request()) {
-                $logAlreadyRecorded = request()->has('log_already_recorded');
+                $logAlreadyRecorded = request()->attributes->get('_trace_log_recorded', false) === true;
             }
         } catch (\Throwable) {
             // 静默处理
@@ -193,6 +201,13 @@ class TraceExceptionHandler implements ExceptionHandler
 
         if (! $logAlreadyRecorded) {
             $this->trace->writeLog($e);
+            try {
+                if (app()->bound('request') && request()) {
+                    request()->attributes->set('_trace_log_recorded', true);
+                }
+            } catch (\Throwable) {
+                // 静默处理
+            }
         }
     }
 
@@ -214,7 +229,7 @@ class TraceExceptionHandler implements ExceptionHandler
     /**
      * 增强异常渲染逻辑
      */
-    public function render($request, Throwable $e): Response
+    public function render($request, Throwable $e): \Symfony\Component\HttpFoundation\Response
     {
         // 防止递归调用
         if ($this->rendering) {
@@ -225,15 +240,14 @@ class TraceExceptionHandler implements ExceptionHandler
         $this->lastException = $e;
 
         try {
-            $response = $this->doRender($request, $e);
-            $this->rendering = false;
-            return $response;
+            return $this->doRender($request, $e);
         } catch (Throwable $renderError) {
-            $this->rendering = false;
-            if (config('app.debug', false)) {
+            if ($this->isDebugConfig()) {
                 error_log('[Trace] Render error: ' . $renderError->getMessage());
             }
             return $this->handler->render($request, $e);
+        } finally {
+            $this->rendering = false;
         }
     }
 
@@ -244,7 +258,7 @@ class TraceExceptionHandler implements ExceptionHandler
      * @param Throwable $e
      * @return Response
      */
-    protected function doRender($request, Throwable $e): Response
+    protected function doRender($request, Throwable $e): \Symfony\Component\HttpFoundation\Response
     {
         try {
             // 始终用当前异常重新初始化错误信息，避免被上一次报告的异常
@@ -253,13 +267,13 @@ class TraceExceptionHandler implements ExceptionHandler
 
             // 1. 尝试自定义回调处理
             $callbackResponse = $this->tryCustomCallback($e);
-            if ($callbackResponse !== null) {
+            if ($callbackResponse instanceof Response || $callbackResponse instanceof \Symfony\Component\HttpFoundation\Response) {
                 return $callbackResponse;
             }
 
             // 2. 尝试模块自定义异常处理
             $moduleResponse = $this->tryModuleHandler($e, $request);
-            if ($moduleResponse !== null) {
+            if ($moduleResponse instanceof Response || $moduleResponse instanceof \Symfony\Component\HttpFoundation\Response) {
                 return $moduleResponse;
             }
 
@@ -267,23 +281,44 @@ class TraceExceptionHandler implements ExceptionHandler
             return $this->renderByContext($request, $e);
 
         } catch (Throwable $renderError) {
-            // 如果 Trace 渲染失败，使用兜底渲染器
+            // 如果 Trace 渲染失败，使用兜底渲染器，并返回可被 Laravel 正常发送的 Response，
+            // 不再直接 exit（避免破坏中间件终止、日志 flush 与响应清理流程）
             EmergencyRenderer::logError($renderError, 'TraceExceptionHandler::doRender');
 
-            // 使用紧急渲染器作为最后手段：返回最小响应而非 exit，
-            // 避免破坏 Laravel 的异常响应链与后续 terminate 逻辑
-            $code = is_int($e->getCode()) && $e->getCode() >= 100 && $e->getCode() < 600 ? $e->getCode() : 500;
+            $code = $this->resolveHttpStatus($e);
             try {
-                EmergencyRenderer::render($e, $code);
-            } catch (\Throwable $finalError) {
-                // 连兜底渲染都失败，输出最简文本并终止
-                if (! headers_sent()) {
-                    http_response_code(500);
-                    header('Content-Type: text/plain; charset=utf-8');
-                }
-                echo 'Server Error';
+                return EmergencyRenderer::makeResponse($e, $code);
+            } catch (\Throwable) {
+                return new Response('Server Error', 500, ['Content-Type' => 'text/plain; charset=utf-8']);
             }
-            exit(1);
+        }
+    }
+
+    /**
+     * 安全解析异常对应的 HTTP 状态码
+     */
+    protected function resolveHttpStatus(Throwable $e): int
+    {
+        $status = $this->trace->normalizeHttpCode($this->trace::$code ?? 500);
+        if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
+            $httpStatus = (int) $e->getStatusCode();
+            if ($httpStatus >= 100 && $httpStatus <= 599) {
+                $status = $httpStatus;
+            }
+        }
+
+        return $status;
+    }
+
+    /**
+     * 是否开启 app.debug（配置系统不可用时返回 false）
+     */
+    protected function isDebugConfig(): bool
+    {
+        try {
+            return (bool) config('app.debug', false);
+        } catch (\Throwable) {
+            return false;
         }
     }
 
@@ -293,11 +328,11 @@ class TraceExceptionHandler implements ExceptionHandler
      * @param Throwable $e
      * @return Response|null
      */
-    protected function tryCustomCallback(Throwable $e): ?Response
+    protected function tryCustomCallback(Throwable $e): ?\Symfony\Component\HttpFoundation\Response
     {
         try {
             $result = $this->trace->runCallbackHandle($e);
-            if ($result instanceof Response) {
+            if ($result instanceof Response || $result instanceof \Symfony\Component\HttpFoundation\Response) {
                 return $result;
             }
         } catch (Throwable $err) {
@@ -315,12 +350,12 @@ class TraceExceptionHandler implements ExceptionHandler
      * @param mixed $request
      * @return Response|null
      */
-    protected function tryModuleHandler(Throwable $e, $request): ?Response
+    protected function tryModuleHandler(Throwable $e, $request): ?\Symfony\Component\HttpFoundation\Response
     {
         try {
             if ($this->trace->hasModuleCustomException()) {
                 $response = $this->trace->handleModulesCustomException($e, $request);
-                if ($response instanceof Response) {
+                if ($response instanceof Response || $response instanceof \Symfony\Component\HttpFoundation\Response) {
                     return $response;
                 }
             }
@@ -339,15 +374,19 @@ class TraceExceptionHandler implements ExceptionHandler
      * @param Throwable $e
      * @return Response
      */
-    protected function renderByContext($request, Throwable $e): Response
+    protected function renderByContext($request, Throwable $e): \Symfony\Component\HttpFoundation\Response
     {
-        // ★ CLI 模式输出纯文本
-        if (PHP_SAPI === 'cli') {
-            return $this->trace->respText($this->trace::$message, $this->trace::$code);
-        }
+        $message = (string) ($this->trace::$message ?? '');
+        $code = (int) ($this->trace::$code ?? 500);
 
-        $isAjaxRequest = $request->is('api/*') || ! $request->isMethod('get') || $request->expectsJson();
-        $isDebug = config('app.debug') || app()->runningInConsole();
+        // 请求对象可能是 Symfony Request 子类，做能力判断避免非法调用
+        $isAjaxRequest = $this->isApiOrJsonRequest($request, $e);
+
+        // ★ CLI 模式默认输出纯文本；但若请求明确为 API/JSON（单元测试、常驻服务通过 HTTP 内核调用），按 JSON 返回
+        if (PHP_SAPI === 'cli' && ! $isAjaxRequest) {
+            return $this->trace->respText($message, $code);
+        }
+        $isDebug = $this->isDebugConfig();
 
         // 调试模式下返回详细错误信息
         if ($isDebug && ! $isAjaxRequest) {
@@ -356,15 +395,49 @@ class TraceExceptionHandler implements ExceptionHandler
 
         // 生产环境或 AJAX 请求返回友好错误
         if ($isAjaxRequest) {
-            return $this->trace->respJson($this->trace::$message, $this->trace::$code);
+            return $this->trace->respJson($message, $code);
         }
 
-        return $this->trace->respView($this->trace::$message, $this->trace::$code);
+        return $this->trace->respView($message, $code);
+    }
+
+    /**
+     * 判断请求是否应按 JSON/API 方式响应错误
+     */
+    protected function isApiOrJsonRequest($request, Throwable $e): bool
+    {
+        if ($e instanceof \Illuminate\Validation\ValidationException) {
+            return true;
+        }
+        if ($e instanceof \Illuminate\Auth\AuthenticationException) {
+            return true;
+        }
+        if (is_object($request)) {
+            if (method_exists($request, 'expectsJson') && $request->expectsJson()) {
+                return true;
+            }
+            if (method_exists($request, 'is') && $request->is('api/*')) {
+                return true;
+            }
+            if (method_exists($request, 'isMethod') && ! $request->isMethod('get')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function shouldReport(Throwable $e): bool
     {
         return $this->handler->shouldReport($e);
+    }
+
+    /**
+     * 当前是否正处于 Trace 异常渲染流程中（供外层兜底判断是否放弃渲染）
+     */
+    public function isRendering(): bool
+    {
+        return $this->rendering;
     }
 
     public function renderForConsole($output, Throwable $e): void
@@ -377,10 +450,21 @@ class TraceExceptionHandler implements ExceptionHandler
      */
     protected function shouldntReport(Throwable $e): bool
     {
-        foreach ($this->trace->dontReport as $type) {
-            if ($e instanceof $type) {
+        $dontReport = $this->trace->dontReport ?? [];
+        if (! is_array($dontReport)) {
+            return false;
+        }
+        foreach ($dontReport as $type) {
+            if (is_string($type) && class_exists($type) && $e instanceof $type) {
                 return true;
             }
+        }
+
+        try {
+            if (method_exists($this->handler, 'shouldReport')) {
+                return ! $this->handler->shouldReport($e);
+            }
+        } catch (\Throwable) {
         }
 
         return false;
@@ -394,8 +478,8 @@ class TraceExceptionHandler implements ExceptionHandler
         try {
             // 不是生产环境，且已绑定了 trace 组件，则注册 shutdown 钩子
             // if (app()->bound('trace') && Request::hasMacro('instance') && ! app()->isProduction()) {
-            if (app()->bound('trace') && Request::hasMacro('instance')) {
-                $this->trace->registerShutdownHandle(Request::instance());
+            if (app()->bound('trace') && app()->bound('request')) {
+                $this->trace->registerShutdownHandle(request());
             }
         } catch (Throwable $traceError) {
             // 静默处理跟踪错误，不影响主要异常报告流程
@@ -415,7 +499,7 @@ class TraceExceptionHandler implements ExceptionHandler
     /**
      * 处理跟踪信息
      */
-    protected function pringTrace($request, Response $response): Response
+    protected function pringTrace($request, \Symfony\Component\HttpFoundation\Response $response): \Symfony\Component\HttpFoundation\Response
     {
         if ($this->lastException instanceof ParseError) {
             set_protected_attr($response, 'exception', $this->lastException);
@@ -437,10 +521,10 @@ class TraceExceptionHandler implements ExceptionHandler
         // 不再依赖可能被归一化过的静态 $message/$code，
         // 避免「不同异常被错误去重」或「同一异常无法去重」。
         return md5(
-            get_class($e).
-            $e->getFile().
-            $e->getLine().
-            ($e->getCode() ?? '')
+            get_class($e) .
+            $e->getFile() .
+            $e->getLine() .
+            $this->trace->normalizeExceptionCode($e->getCode())
         );
     }
 
@@ -530,11 +614,8 @@ class TraceExceptionHandler implements ExceptionHandler
         // 清空大数组，帮助GC
         $this->reportedHashes = [];
         $this->lastException = null;
-
-        // 清理请求级别的异常哈希（当请求结束时）
-        // 注意：在 Laravel 11+ 中，可以使用 Request::macro() 或其他机制来清理
-        // 这里提供基础清理，更完善的清理需要结合中间件或请求生命周期钩子
-        self::$requestExceptionHashes = [];
+        // 注：静态请求级异常哈希改由 TraceMiddleware::terminate() 按请求精确清理，
+        // 析构时无条件清空会在常驻进程 (Octane) 下破坏其他并发请求的去重状态。
     }
 
     /**

@@ -27,13 +27,29 @@ trait ViewCollectorTrait
                 return;
             }
 
-            \Illuminate\Support\Facades\Event::listen('composing:*', function ($viewName, $payload = []) {
+            \Illuminate\Support\Facades\Event::listen('composing:*', function (...$args) {
                 if (self::$currentRequestId !== $this->requestId) {
                     return;
                 }
 
                 try {
-                    $view = $payload[0] ?? null;
+                    // Laravel 的 composing 事件：composing: {viewName} / [viewName] 或 (viewName, [view])
+                    $view = null;
+                    foreach ($args as $arg) {
+                        if (is_array($arg)) {
+                            foreach ($arg as $candidate) {
+                                if ($candidate instanceof \Illuminate\View\View) {
+                                    $view = $candidate;
+                                    break;
+                                }
+                            }
+                        } elseif ($arg instanceof \Illuminate\View\View) {
+                            $view = $arg;
+                        }
+                        if ($view !== null) {
+                            break;
+                        }
+                    }
                     if (!$view instanceof \Illuminate\View\View) {
                         return;
                     }
@@ -41,8 +57,11 @@ trait ViewCollectorTrait
                     $viewName = $view->getName();
                     $viewPath = $view->getPath();
 
-                    // 忽略 trace 包自身的视图
-                    if (str_contains($viewPath, 'zxf/trace') || str_contains($viewPath, 'zxf\trace')) {
+                    // 忽略 trace 包自身的视图（避免面板渲染过程中递归采集、暴露面板自身参数）
+                    $normalizedPath = str_replace('\\', '/', (string) $viewPath);
+                    if (str_contains($normalizedPath, 'zxf/trace') || str_contains($normalizedPath, '/trace/src/Resources/views')
+                        || str_starts_with((string) $viewName, 'trace::')
+                    ) {
                         return;
                     }
 
@@ -51,7 +70,12 @@ trait ViewCollectorTrait
                         '__env', 'app', 'errors',
                     ]));
 
-                    $requestId = $this->requestId;
+                    $requestId = (string) $this->requestId;
+
+                    // 单请求视图采集上限，防止视图大量嵌套时无限增长
+                    if (count(self::$viewDataCollector[$requestId] ?? []) >= 200 && ! isset(self::$viewDataCollector[$requestId][$viewName])) {
+                        return;
+                    }
 
                     self::$viewDataCollector[$requestId] ??= [];
                     self::$viewDataCollector[$requestId][$viewName] = [
@@ -76,7 +100,8 @@ trait ViewCollectorTrait
     public function getViewInfo(): array
     {
         $viewFiles = [];
-        $viewData = self::$viewDataCollector[$this->requestId] ?? [];
+        $requestId = (string) $this->requestId;
+        $viewData = self::$viewDataCollector[$requestId] ?? [];
 
         if (!empty($viewData)) {
             foreach ($viewData as $viewName => $info) {
@@ -98,12 +123,15 @@ trait ViewCollectorTrait
                 }
             }
 
-            unset(self::$viewDataCollector[$this->requestId]);
+            unset(self::$viewDataCollector[$requestId]);
             return $viewFiles;
         }
 
         // 回退方案：仅显示视图文件路径（view composer 不可用时）
         try {
+            if (! function_exists('app') || ! app()->bound('view')) {
+                return [];
+            }
             $viewFinder = app('view')->getFinder();
             $views = method_exists($viewFinder, 'getViews') ? $viewFinder->getViews() : [];
             foreach ($views as $alias => $viewPath) {
@@ -125,7 +153,7 @@ trait ViewCollectorTrait
             // 视图查找器不可用
         }
 
-        unset(self::$viewDataCollector[$this->requestId]);
+        unset(self::$viewDataCollector[$requestId]);
 
         return $viewFiles;
     }

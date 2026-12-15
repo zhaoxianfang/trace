@@ -42,14 +42,15 @@ trait ExceptionCustomCallbackTrait
     public function runCallbackHandle(Throwable $e)
     {
         if (! empty($this->customHandleCallback) && $this->customHandleCallback instanceof Closure) {
+            $code = (int) (self::$code ?? 500);
             if (! empty($this->customHandleCode)) {
-                if (in_array(self::$code, $this->customHandleCode)) {
-                    // 调用自定义处理闭包函数
-                    return call_user_func($this->customHandleCallback, self::$code, self::$message, $e);
+                // 配置的错误码可能为字符串数字，统一按整数比较
+                $matchedCodes = array_map('intval', $this->customHandleCode);
+                if (in_array($code, $matchedCodes, true)) {
+                    return ($this->customHandleCallback)($code, self::$message, $e);
                 }
             } else {
-                // 调用自定义处理闭包函数
-                return call_user_func($this->customHandleCallback, self::$code, self::$message, $e);
+                return ($this->customHandleCallback)($code, self::$message, $e);
             }
         }
 

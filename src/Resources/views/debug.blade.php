@@ -122,15 +122,15 @@ html,body{height:100%}
       <div class="ch"><div class="ct"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>Debug Details</div></div>
       <div class="ls">
         @forelse($list ?? [] as $i => $it)
-        @php $t=$it['type']??'s';$l=$it['label']??'Unknown';$v=$it['value']??'' @endphp
+        @php $it = is_array($it) ? $it : ['type' => 'string', 'label' => (string) $i, 'value' => $it]; $t=(string)($it['type']??'s');$l=(string)($it['label']??'Unknown');$v=$it['value']??''; $safeEd = preg_match('/^[a-zA-Z][a-zA-Z0-9+.-]*$/', (string) config('trace.editor','phpstorm')) ? (string) config('trace.editor','phpstorm') : 'phpstorm'; @endphp
         <div class="it" style="animation-delay:{{0.04+$i*0.04}}s">
           <div class="ih"><span class="tp {{$t==='string'?'s':($t==='code'?'c':($t==='debug_file'?'d':'h'))}}">{{$t}}</span><span class="il">{{$l}}</span></div>
           <div class="iv">
             @if($t==='code_html')<div class="cb"><pre>{!!$v!!}</pre></div>
             @elseif($t==='code')<div class="cb"><pre><code>{{$v}}</code></pre></div>
-            @elseif($t==='debug_file')@php $ed=$it['editor']??$editor??config('trace.editor','phpstorm');$fp=$it['file']??'';$ln=$it['line']??1 @endphp
-            <a href="{{$ed}}://open?file={{urlencode($fp)}}&line={{$ln}}" class="fl"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>{{$v}}</a>
-            @else<span>{{is_string($v)?$v:json_encode($v,JSON_UNESCAPED_UNICODE)}}</span>@endif
+            @elseif($t==='debug_file')@php $ed=$it['editor']??$editor??$safeEd;$ed=preg_match('/^[a-zA-Z][a-zA-Z0-9+.-]*$/',(string)$ed)?$ed:'phpstorm';$fp=$it['file']??'';$ln=(int)($it['line']??1) @endphp
+            <a href="{{$ed}}://open?file={{rawurlencode((string)$fp)}}&line={{$ln}}" class="fl"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>{{$v}}</a>
+            @else<span>{{is_string($v)?$v:json_encode($v,JSON_UNESCAPED_UNICODE|JSON_INVALID_UTF8_SUBSTITUTE|JSON_PARTIAL_OUTPUT_ON_ERROR)}}</span>@endif
           </div>
         </div>
         @empty
@@ -147,8 +147,11 @@ html,body{height:100%}
     </div>
 
     <div class="ac">
-      @php $cu = config('trace.contact_url', ''); @endphp
-      @if(!empty($cu))
+      @php
+        $cu = (string) config('trace.contact_url', '');
+        $cu = preg_match('#^(https?://|mailto:|tel:/+)#i', $cu) ? $cu : '';
+      @endphp
+      @if($cu !== '')
       <a href="{{$cu}}" class="btn bs" target="_blank"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>联系我们</a>
       @endif
       <a href="{{url('/')}}" class="btn bp"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>首页</a>

@@ -41,9 +41,16 @@ trait ModelCollectorTrait
 
         foreach ($modelEvents as $event) {
             try {
-                \Illuminate\Support\Facades\Event::listen('eloquent.' . $event . ':*', function ($listenString, $model) use ($event) {
+                \Illuminate\Support\Facades\Event::listen('eloquent.' . $event . ':*', function ($listenString, $payload = null) use ($event) {
                     if (self::$currentRequestId === $this->requestId) {
-                        $this->logModelEvent($listenString, $model, $event);
+                        // Eloquent 事件 payload 可能是 [model] 数组或直接为模型；匿名事件监听器也可能只收到事件对象
+                        $model = $payload;
+                        if (is_array($payload)) {
+                            $model = $payload[0] ?? null;
+                        } elseif (is_object($payload) && ! method_exists($payload, 'getKey') && isset($payload->model)) {
+                            $model = $payload->model;
+                        }
+                        $this->logModelEvent((string) $listenString, $model, $event);
                     }
                 });
             } catch (\Throwable $e) {
@@ -89,7 +96,19 @@ trait ModelCollectorTrait
         if ($modelName === '') {
             return;
         }
-        $modelId = $model->getKey();
+        try {
+            $modelId = $model->getKey();
+            if (is_object($modelId) && method_exists($modelId, '__toString')) {
+                $modelId = (string) $modelId;
+            } elseif (! is_scalar($modelId) && $modelId !== null) {
+                return;
+            }
+        } catch (\Throwable) {
+            return;
+        }
+        if (is_bool($modelId)) {
+            $modelId = (int) $modelId;
+        }
 
         self::$modelList[$this->requestId] ??= [];
         self::$modelList[$this->requestId][] = [
@@ -130,7 +149,7 @@ trait ModelCollectorTrait
         $eventTypes = self::$modelEventTypes[$this->requestId] ?? [];
 
         foreach ($currentModels as $model) {
-            $key = $model['model'] . ':' . $model['id'];
+            $key = $model['model'] . ':' . (is_scalar($model['id']) ? $model['id'] : '');
             if (empty($data[$key])) {
                 $data[$key] = 1;
                 $eventDetails[$key] = [$model['event']];
@@ -146,7 +165,7 @@ trait ModelCollectorTrait
             $modelName = $parts[0];
             $modelId = $parts[1] ?? '';
             $modelTypes = $eventTypes[$modelName] ?? null;
-            $events = array_unique($eventDetails[$modelKey] ?? []);
+            $events = array_values(array_unique($eventDetails[$modelKey] ?? []));
 
             $modelFilePath = $this->resolveModelFilePath($modelName);
 

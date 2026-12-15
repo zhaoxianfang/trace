@@ -72,14 +72,8 @@ class CustomExceptionHandler
         self::$storedCustomHandleCode = $customHandleCode;
         self::$storedDontReport = $dontReport;
 
-        // 检查 trace 服务是否已定义
-        if (! app()->bound('trace')) {
-            // 如果 trace 服务未绑定，延迟注册
-            self::registerDeferredHandler($exceptions);
-            return;
-        }
-
-        // 执行初始化
+        // 执行初始化（回调内部延迟解析 trace 实例，不再依赖注册顺序）；
+        // 若 trace 服务尚未绑定，服务提供者稍后会绑定，回调在异常发生时仍可取到
         self::performInitialization($exceptions);
     }
 
@@ -91,30 +85,47 @@ class CustomExceptionHandler
      */
     private static function performInitialization(Exceptions $exceptions): void
     {
-        /** @var Handle $trace */
-        $trace = app('trace');
-
         // 去重复报告的异常，确保单个实例的异常只被报告一次
         $exceptions->dontReportDuplicates();
 
-        // 注册渲染回调
-        $exceptions->render(function (\Throwable $e, $request) use ($trace) {
+        // 注册渲染回调（延迟到回调内部解析 trace 实例：
+        // 服务提供者可能晚于该配置回调执行，提前从容器取实例会拿到不完整的 Handle）
+        $exceptions->render(function (\Throwable $e, $request) {
+            if (! app()->bound('trace')) {
+                return null;
+            }
+            $trace = app('trace');
+            if (! $trace instanceof Handle) {
+                return null;
+            }
+
             return self::handleExceptionRender($request, $e, $trace);
         });
 
         // 注册报告回调
-        $exceptions->report(function (\Throwable $e) use ($trace) {
+        $exceptions->report(function (\Throwable $e) {
+            if (! app()->bound('trace')) {
+                return false;
+            }
+            $trace = app('trace');
+            if (! $trace instanceof Handle) {
+                return false;
+            }
+
             return self::handleExceptionReport($e, $trace);
         });
 
-        // 设置自定义回调
-        if (self::$storedCallback !== null) {
-            $trace->setCustomCallbackHandel(self::$storedCallback, self::$storedCustomHandleCode);
-        }
-
-        // 设置不需要报告的异常
-        if (! empty(self::$storedDontReport)) {
-            $trace->setDontReport(self::$storedDontReport);
+        // 设置自定义回调与不报告列表需要 Handle 实例；若尚未绑定则延迟到首次异常处理时生效
+        if (app()->bound('trace')) {
+            $trace = app('trace');
+            if ($trace instanceof Handle) {
+                if (self::$storedCallback !== null) {
+                    $trace->setCustomCallbackHandel(self::$storedCallback, self::$storedCustomHandleCode);
+                }
+                if (! empty(self::$storedDontReport)) {
+                    $trace->setDontReport(self::$storedDontReport);
+                }
+            }
         }
 
         // 标记为已初始化
@@ -134,9 +145,21 @@ class CustomExceptionHandler
             if (app()->bound('trace')) {
                 /** @var \zxf\Trace\Handle $trace */
                 $trace = app('trace');
-                return self::handleExceptionRender($request, $e, $trace);
+                if ($trace instanceof Handle) {
+                    return self::handleExceptionRender($request, $e, $trace);
+                }
             }
             return null;
+        });
+
+        $exceptions->report(function (\Throwable $e) {
+            if (app()->bound('trace')) {
+                $trace = app('trace');
+                if ($trace instanceof Handle) {
+                    return self::handleExceptionReport($e, $trace);
+                }
+            }
+            return false;
         });
     }
 
@@ -185,50 +208,104 @@ class CustomExceptionHandler
 
             // 运行自定义闭包回调
             $callbackResult = $trace->runCallbackHandle($e);
-            if (! empty($callbackResult)) {
+            if ($callbackResult instanceof \Symfony\Component\HttpFoundation\Response) {
                 return $callbackResult;
             }
 
-            // 检查模块自定义异常处理
+            // 模块自定义异常处理（Handle::handleModulesCustomException 内部已按返回值类型处理）
             if ($trace->hasModuleCustomException()) {
                 $moduleResponse = $trace->handleModulesCustomException($e, $request);
-                if ($moduleResponse) {
+                if ($moduleResponse instanceof \Symfony\Component\HttpFoundation\Response) {
                     return $moduleResponse;
                 }
             }
 
-            // 判断是否 AJAX 请求
-            $isAjaxRequest = $request->is('api/*') || ! $request->isMethod('get') || $request->expectsJson();
+            // 判断是否 AJAX / API 请求
+            $isAjaxRequest = false;
+            if (is_object($request)) {
+                if (method_exists($request, 'expectsJson') && $request->expectsJson()) {
+                    $isAjaxRequest = true;
+                } elseif (method_exists($request, 'is') && $request->is('api/*')) {
+                    $isAjaxRequest = true;
+                } elseif (method_exists($request, 'isMethod') && ! $request->isMethod('get')) {
+                    $isAjaxRequest = true;
+                }
+            }
+            if ($e instanceof \Illuminate\Validation\ValidationException || $e instanceof \Illuminate\Auth\AuthenticationException) {
+                $isAjaxRequest = true;
+            }
+
+            $message = (string) ($trace::$message ?? '');
+            $code = (int) ($trace::$code ?? 500);
+
+            // CLI + 非 API 请求：纯文本输出（与 TraceExceptionHandler 保持一致）
+            if (PHP_SAPI === 'cli' && ! $isAjaxRequest) {
+                return $trace->respText($message, $code);
+            }
 
             // 调试模式下返回详细错误信息
-            if (config('app.debug') && ! $isAjaxRequest) {
+            if (self::isDebugEnabled() && ! $isAjaxRequest) {
                 return $trace->debug($e);
             }
 
             // 非调试模式下返回友好错误响应
             if ($isAjaxRequest) {
-                return $trace->respJson($trace::$message, $trace::$code);
+                return $trace->respJson($message, $code);
             }
 
-            return $trace->respView($trace::$message, $trace::$code);
+            return $trace->respView($message, $code);
 
         } catch (\Throwable $err) {
-            // 如果 Trace 处理失败，使用兜底渲染器
+            // 如果 Trace 处理失败，使用兜底渲染器并返回 Response，
+            // 不再 exit(1)，避免破坏框架的异常链与响应生命周期
             EmergencyRenderer::logError($err, 'CustomExceptionHandler::handleExceptionRender');
 
-            // 使用紧急渲染器作为最后手段（安全校验状态码类型）
-            $code = is_int($e->getCode()) && $e->getCode() >= 100 && $e->getCode() < 600 ? $e->getCode() : 500;
+            $code = self::resolveStatusCode($e, $trace);
             try {
-                EmergencyRenderer::render($e, $code);
-            } catch (\Throwable $finalError) {
-                if (! headers_sent()) {
-                    http_response_code(500);
-                    header('Content-Type: text/plain; charset=utf-8');
-                }
-                echo 'Server Error';
+                return EmergencyRenderer::makeResponse($e, $code);
+            } catch (\Throwable) {
+                return new \Illuminate\Http\Response('Server Error', 500, ['Content-Type' => 'text/plain; charset=utf-8']);
             }
-            exit(1);
         }
+    }
+
+    /**
+     * 判断是否开启调试模式（配置系统异常时默认关闭）
+     */
+    private static function isDebugEnabled(): bool
+    {
+        try {
+            return (bool) config('app.debug', false);
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * 解析异常对应的 HTTP 状态码（状态码可能为 string，必须归一化）
+     */
+    private static function resolveStatusCode(\Throwable $e, ?Handle $trace = null): int
+    {
+        if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface) {
+            $status = (int) $e->getStatusCode();
+            if ($status >= 100 && $status <= 599) {
+                return $status;
+            }
+        }
+
+        if ($trace instanceof Handle) {
+            $status = $trace->normalizeHttpCode($trace::$code ?? 500);
+            if ($status >= 100 && $status <= 599) {
+                return $status;
+            }
+        }
+
+        $code = $trace instanceof Handle ? $trace->normalizeExceptionCode($e->getCode()) : (is_int($e->getCode()) ? $e->getCode() : 0);
+        if ($code >= 100 && $code <= 599) {
+            return $code;
+        }
+
+        return 500;
     }
 
     /**
@@ -251,7 +328,7 @@ class CustomExceptionHandler
             return false;
 
         } catch (\Throwable $err) {
-            if (config('app.debug', false)) {
+            if (self::isDebugEnabled()) {
                 error_log('[Trace] Exception report error: ' . $err->getMessage());
             }
             return false;

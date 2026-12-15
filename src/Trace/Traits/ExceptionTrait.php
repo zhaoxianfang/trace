@@ -4,7 +4,6 @@ namespace zxf\Trace\Traits;
 
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Response;
-use Illuminate\Support\Facades\App;
 use ParseError;
 use Throwable;
 
@@ -49,6 +48,9 @@ trait ExceptionTrait
         self::$isSysErr = false;
         self::$isUserErr = false;
         self::$content = [];
+        self::$code = 500;
+        self::$message = '出错啦!';
+        self::$errObj = null;
 
         self::$initErr = true;
         self::$isSysErr = self::isSystemException($e);
@@ -64,6 +66,31 @@ trait ExceptionTrait
     }
 
     /**
+     * 安全提取异常的状态码（int）
+     *
+     * PHP 8.4+ 起 Throwable 仍允许自定义异常声明更宽的 code 属性类型，
+     * PDOException 等内置异常在部分路径下也会返回 string（SQLSTATE）。
+     * 统一转换为 int，非数字字符串/浮点/对象一律视为 0，避免后续 int 约束字段报错。
+     */
+    public static function normalizeExceptionCode(mixed $code): int
+    {
+        if (is_int($code)) {
+            return $code;
+        }
+        if (is_string($code) && preg_match('/^-?\d+$/', trim($code))) {
+            return (int) $code;
+        }
+        if (is_float($code) && is_finite($code)) {
+            return (int) $code;
+        }
+        if (is_bool($code)) {
+            return $code ? 1 : 0;
+        }
+
+        return 0;
+    }
+
+    /**
      * 写入错误日志
      *
      * 注意：检查 request 是否可用，避免在非 HTTP 环境下出错
@@ -75,7 +102,7 @@ trait ExceptionTrait
         if (! self::$initErr) {
             $this->initError($e);
         }
-        $message = self::$isSysErr ? $e->getMessage() : self::$message;
+        $message = self::$isSysErr ? (string) $e->getMessage() : self::$message;
 
         // 标记日志已经被记录过了（仅在 HTTP 环境下）
         try {
@@ -107,16 +134,24 @@ trait ExceptionTrait
         if (! self::$initErr) {
             $this->initError($e);
         }
+
+        $exceptionCode = self::normalizeExceptionCode($e->getCode());
+
         // 特定异常的状态码映射
-        self::$code = match (true) {
+        $statusCode = match (true) {
             $e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface => $e->getStatusCode(),// 如果是 HTTP 异常，使用其状态码
             $e instanceof \Illuminate\Auth\AuthenticationException => 401,
             $e instanceof \Illuminate\Auth\Access\AuthorizationException => 403,
             $e instanceof \Illuminate\Database\Eloquent\ModelNotFoundException => 404,
             $e instanceof \Illuminate\Validation\ValidationException => 422,
             $e instanceof \Illuminate\Database\QueryException && str_contains($e->getMessage(), 'Duplicate entry') => 409,
-            default => $e->getCode() > 0 ? $e->getCode() : (int) (method_exists($e, 'getStatusCode') ? $e->getStatusCode() : 500),
+            // 仅当异常 code 是合法 HTTP 状态码时才采用，业务错误码（如 1001 / 0 / 负数）不回退到响应状态码
+            $exceptionCode >= 100 && $exceptionCode <= 599 => $exceptionCode,
+            default => 500,
         };
+
+        // 最终再做一次范围收敛，确保不会出现越界状态码
+        self::$code = $statusCode >= 100 && $statusCode <= 599 ? (int) $statusCode : 500;
 
         return self::$code;
     }
@@ -134,7 +169,10 @@ trait ExceptionTrait
             self::$isSysErr = true;
         }
         // if (App::environment('production') || ! config('app.debug') || self::$isSysErr) {
-        if (! self::$isUserErr && (App::environment('production') || self::$isSysErr) && ! config('app.debug')) {
+        $isProduction = $this->isProductionEnvironment();
+        $debug = $this->isDebugEnabled();
+        // 生产环境、关闭调试或系统错误：统一返回状态码对应的友好提示；仅当“非生产 + 调试 + 用户错误”时透出原始消息
+        if ($isProduction || ! $debug || self::$isSysErr || ! self::$isUserErr) {
             // 生产环境 || 关闭调试 || 系统错误 => 返回错误码对应的提示信息
             self::$message = $this->getCodeMeg(self::$code);
         } else {
@@ -146,6 +184,40 @@ trait ExceptionTrait
         }
 
         return self::$message;
+    }
+
+    /**
+     * 当前是否为生产环境（应用不可用 / 配置读取失败时按生产环境处理，避免泄露细节）
+     */
+    protected function isProductionEnvironment(): bool
+    {
+        try {
+            if (function_exists('app')) {
+                $environment = app()->environment();
+                if (is_string($environment) && $environment !== '') {
+                    return strtolower($environment) === 'production';
+                }
+                return (bool) app()->environment('production');
+            }
+        } catch (\Throwable) {
+        }
+
+        return true;
+    }
+
+    /**
+     * 调试开关（配置不可用时视为关闭）
+     */
+    protected function isDebugEnabled(): bool
+    {
+        try {
+            if (function_exists('config')) {
+                return (bool) config('app.debug', false);
+            }
+        } catch (\Throwable) {
+        }
+
+        return false;
     }
 
     protected function setError(Throwable $e): array
@@ -179,9 +251,11 @@ trait ExceptionTrait
         }
 
         // 空消息 || 包含中文 || 4xx 的错误通常是人为提示或客户端错误，不算系统错误
-        if (empty($message = $exception->getMessage()) || preg_match('/[\x{4e00}-\x{9fa5}]/u', $message) || ($exception->getCode() >= 400 && $exception->getCode() < 500)) {
+        $exceptionCode = self::normalizeExceptionCode($exception->getCode());
+        if (empty($message = $exception->getMessage()) || preg_match('/[\x{4e00}-\x{9fa5}]/u', $message) || ($exceptionCode >= 400 && $exceptionCode < 500)) {
             // 4xx 状态码 (客户端错误) -> 通常是用户/调用方错误
             // 很可能是人为的 abort() 调用 或者用户提交的数据错误等
+            // 先标记为用户错误，原始消息是否透出由 setErrorMessage() 按环境/调试开关决定
             self::$isUserErr = true;
 
             return false;
@@ -225,37 +299,104 @@ trait ExceptionTrait
         // || $exception instanceof \RuntimeException // 运行时异常，比如操作系统相关错误
     }
 
+    /**
+     * 获取当前请求对应的模块异常处理类（统一解析逻辑，避免两处重复）
+     */
+    protected function resolveModuleExceptionHandlerClass(): ?string
+    {
+        try {
+            $moduleName = $this->getModuleName();
+            if ($moduleName === '' || preg_match('/[^A-Za-z0-9_\\\\]/', $moduleName)) {
+                return null;
+            }
+
+            $modulesExceptions = trace_modules_name() . '\\' . $moduleName . '\\Exceptions\\Handler';
+            if (class_exists($modulesExceptions) && method_exists($modulesExceptions, 'render')) {
+                return $modulesExceptions;
+            }
+        } catch (\Throwable) {
+        }
+
+        return null;
+    }
+
     // 是否自定义模块异常接管类
     public function hasModuleCustomException(): bool
     {
-        $modulesExceptions = trace_modules_name().'\\'.$this->getModuleName().'\Exceptions\Handler';
-
-        return class_exists($modulesExceptions) && method_exists($modulesExceptions, 'render');
+        return $this->resolveModuleExceptionHandlerClass() !== null;
     }
 
     // 模块下自定义的异常接管类
     public function handleModulesCustomException(Throwable $e, $request)
     {
         // 如果模块下定义了自定义的异常接管类 Handler，则交由模块下的异常类自己处理
-        $modulesExceptions = trace_modules_name().'\\'.$this->getModuleName().'\Exceptions\Handler';
-        if (class_exists($modulesExceptions) && method_exists($modulesExceptions, 'render')) {
-            try {
-                if (collect($customRes = call_user_func_array([new $modulesExceptions, 'render'], [$request, $e]))->isNotEmpty()) {
-                    if (is_string($customRes)) {
-                        $this->showExitMessage($e);
-                    }
+        $modulesExceptions = $this->resolveModuleExceptionHandlerClass();
+        if ($modulesExceptions === null) {
+            return false;
+        }
 
-                    return $customRes;
+        try {
+            $handlerInstance = new $modulesExceptions();
+            $customRes = $handlerInstance->render($request, $e);
+        } catch (Throwable $err) {
+            // 记录错误日志
+            $this->writeLog($err);
+            // 模块处理器自身异常时返回 false，让上层走兜底渲染，而不是退出进程
+            return false;
+        }
+
+        // 处理器返回空结果表示未处理，交由后续流程
+        if ($customRes === null || $customRes === false || $customRes === '') {
+            return false;
+        }
+
+        if (is_string($customRes)) {
+            $this->showExitMessage($e);
+        }
+
+        return $customRes;
+    }
+
+    /**
+     * 显示退出消息（模块处理器返回字符串时的兜底输出）
+     *
+     * 兼容 CLI 与 Web 环境，输出前清理缓冲区并结束进程，避免错误内容与框架输出叠加。
+     *
+     * @param Throwable $e
+     */
+    public function showExitMessage(Throwable $e): never
+    {
+        $message = $e->getMessage() !== '' ? $e->getMessage() : 'Unknown error';
+
+        // 清理输出缓冲，避免残留内容污染响应（最多 20 层）
+        if (function_exists('ob_get_level')) {
+            $level = ob_get_level();
+            $guard = 0;
+            while ($level > 0 && $guard < 20) {
+                @ob_end_clean();
+                $newLevel = ob_get_level();
+                if ($newLevel === $level) {
+                    break;
                 }
-            } catch (\Exception $err) {
-                // 记录错误日志
-                $this->writeLog($err);
-
-                // 运行到此处，大概率无法进行响应了, 直接终止运行
-                $this->showExitMessage($e);
+                $level = $newLevel;
+                $guard++;
             }
         }
-        return false;
+
+        @ini_set('display_errors', '0');
+
+        if (PHP_SAPI === 'cli') {
+            fwrite(STDERR, "[Trace] {$message}\n");
+        } elseif (! headers_sent()) {
+            $code = self::$code >= 100 && self::$code <= 599 ? self::$code : 500;
+            http_response_code($code);
+            header('Content-Type: text/plain; charset=utf-8');
+            echo htmlspecialchars($message, ENT_QUOTES, 'UTF-8');
+        } else {
+            echo htmlspecialchars($message, ENT_QUOTES, 'UTF-8');
+        }
+
+        exit(1);
     }
 
     private function getModuleName(): string
@@ -265,7 +406,7 @@ trait ExceptionTrait
             $moduleName = get_trace_url_module_name();
         }
 
-        return ucwords($moduleName);
+        return ucwords($moduleName, "_- \t\r\n");
     }
 
     /**
@@ -302,7 +443,7 @@ trait ExceptionTrait
         // 安全检查：确保文件在允许的目录内（防止目录遍历）
         $realFilePath = realpath($filePath);
         $basePath = realpath(base_path() ?: '');
-        if ($realFilePath === false || $basePath === false || ! str_starts_with($realFilePath, $basePath)) {
+        if ($realFilePath === false || $basePath === false || ! str_starts_with($realFilePath, rtrim($basePath, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR)) {
             return false;
         }
 
@@ -323,11 +464,11 @@ trait ExceptionTrait
                 $currentLine++;
                 if ($currentLine >= $startLine && $currentLine <= $endLine) {
                     // 限制每行长度
-                    if (strlen($line) > 200) {
-                        $line = substr($line, 0, 200) . "... [TRUNCATED]\n";
+                    if (strlen($line) > 600) {
+                        $line = mb_strcut($line, 0, 600, 'UTF-8') . "... [TRUNCATED]\n";
                     }
-                    // HTML 转义，防止 XSS（保留缩进空格）
-                    $escapedLine = htmlspecialchars($line, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                    // HTML 转义，防止 XSS（保留缩进空格）；非法 UTF-8 用替代字符，避免整行为空
+                    $escapedLine = htmlspecialchars($line, ENT_QUOTES | ENT_HTML5 | ENT_SUBSTITUTE, 'UTF-8');
                     // 保留换行符用于 pre 标签显示
                     if ($currentLine == $errLine) {
                         $exceptionCode .= '<span class="error-line-code">'.sprintf('%4d', $currentLine).'| '.$escapedLine.'</span>';
@@ -375,7 +516,7 @@ trait ExceptionTrait
             ],             [
                 'label' => '异常文件',
                 'type' => 'debug_file',
-                'value' => $this->getRelativePath($file).':'.$line.' (行)',
+                'value' => $this->getRelativePath($file) . ':' . $line . ' (行)',
                 'file' => $file,
                 'line' => $line,
             ], [
@@ -409,10 +550,26 @@ trait ExceptionTrait
         $basePath = base_path() ?: '';
 
         // 防御：base_path 为空时无法做相对化，直接原样返回
-        if ($basePath === '' || !str_starts_with($path, $basePath)) {
+        if ($basePath === '') {
             return $path;
         }
 
-        return substr($path, strlen($basePath));
+        $normalizedBase = rtrim($basePath, '/\\') . DIRECTORY_SEPARATOR;
+        if (str_starts_with($path, $basePath) && ! str_starts_with($path, $normalizedBase)) {
+            // 仅前缀相同（如 /app 与 /app2）不视为项目内路径
+            if ($path !== rtrim($basePath, '/\\')) {
+                return $path;
+            }
+        }
+        if (str_starts_with($path, $basePath)) {
+            return substr($path, strlen($normalizedBase));
+        }
+
+        // 堆栈字符串：将项目内路径逐行替换为相对路径
+        if (str_contains($path, "\n")) {
+            return str_replace($normalizedBase, '', str_replace($basePath . '/', '', $path));
+        }
+
+        return $path;
     }
 }

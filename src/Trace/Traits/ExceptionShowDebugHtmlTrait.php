@@ -80,9 +80,9 @@ trait ExceptionShowDebugHtmlTrait
                     
                     // 如果不显示 Trace 调试工具，直接返回响应
                     if (! $showTrace) {
-                        return $resp->send();
+                        return $resp;
                     }
-                    
+
                     // 否则，集成 Trace 调试工具
                     return $this->attachTraceToResponse($resp);
                 }
@@ -111,10 +111,10 @@ trait ExceptionShowDebugHtmlTrait
                 $type = is_array($value) ? 'code' : 'string';
                 $newList[] = [
                     'type' => $type,
-                    'label' => $key,
+                    'label' => (string) $key,
                     'value' => $type == 'code'
-                        ? json_encode($value, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)
-                        : $value,
+                        ? (string) json_encode($value, JSON_PRETTY_PRINT | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE)
+                        : (is_scalar($value) || $value === null ? (string) $value : (string) json_encode($value, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE)),
                 ];
             }
         } else {
@@ -140,16 +140,22 @@ trait ExceptionShowDebugHtmlTrait
     {
         // 如果 trace 未启用，直接返回响应，不注入调试信息
         if (! is_enable_trace()) {
-            return $resp->send();
+            return $resp;
         }
 
         try {
+            if (! app()->bound('trace')) {
+                return $resp;
+            }
             /** @var \zxf\Trace\Handle $trace */
             $trace = app('trace');
-            $request = app(Request::class);
-            return $trace->renderTraceStyleAndScript($request, $resp)->send();
+            $request = app()->bound('request') ? app('request') : app(Request::class);
+            if (! $request instanceof Request) {
+                return $resp;
+            }
+            return $trace->renderTraceStyleAndScript($request, $resp);
         } catch (\Throwable $e) {
-            return $resp->send();
+            return $resp;
         }
     }
 
@@ -183,9 +189,9 @@ trait ExceptionShowDebugHtmlTrait
                     $resp = response($html, $statusCode)->header('Content-Type', 'text/html');
                     
                     if (! $showTrace) {
-                        return $resp->send();
+                        return $resp;
                     }
-                    
+
                     return $this->attachTraceToResponse($resp);
                 }
             }
@@ -205,12 +211,15 @@ trait ExceptionShowDebugHtmlTrait
     {
         try {
             if (function_exists('request') && request()) {
-                return request()->header('X-Request-ID', substr(md5(uniqid('', true)), 0, 12));
+                $header = (string) request()->header('X-Request-ID', '');
+                if ($header !== '' && preg_match('/^[A-Za-z0-9._-]{1,64}$/', $header)) {
+                    return $header;
+                }
             }
         } catch (\Throwable $e) {
             // 忽略请求获取错误
         }
-        return substr(md5(uniqid('', true)), 0, 12);
+        return substr(bin2hex(random_bytes(6)), 0, 12);
     }
 
     /**

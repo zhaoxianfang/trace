@@ -79,6 +79,7 @@ class AssetController extends Controller
         // 创建响应对象并设置 Content-Type
         $response = new Response($content, 200, [
             'Content-Type' => 'text/javascript; charset=utf-8',
+            'X-Content-Type-Options' => 'nosniff',
         ]);
 
         // 设置缓存头（1年有效期）
@@ -114,6 +115,7 @@ class AssetController extends Controller
         // 创建响应对象并设置 Content-Type
         $response = new Response($content, 200, [
             'Content-Type' => 'text/css; charset=utf-8',
+            'X-Content-Type-Options' => 'nosniff',
         ]);
 
         // 设置缓存头（1年有效期）
@@ -181,15 +183,21 @@ class AssetController extends Controller
         $basePath = dirname(__DIR__, 1) . "/Resources/{$type}";
         $path = "{$basePath}/{$file}";
 
-        // 安全检查：防止目录遍历攻击
+        // 安全检查：防止目录遍历攻击（先做文件名白名单校验，再 realpath 兜底）
+        if ($file === '' || str_contains($file, '..') || str_contains($file, "\0")
+            || basename(str_replace('\\', '/', $file)) !== basename($file)
+        ) {
+            abort(404, 'Resource not found');
+        }
+
         $realBasePath = realpath($basePath);
         $realPath = realpath($path);
 
         // 路径不在允许范围内、或文件不存在，返回 404
-        if (!$realPath || !$realBasePath || !str_starts_with($realPath, $realBasePath)
-            || !is_file($path) || !is_readable($path)
+        if (! $realPath || ! $realBasePath || ! str_starts_with($realPath, rtrim($realBasePath, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR)
+            || ! is_file($realPath) || ! is_readable($realPath)
         ) {
-            abort(404, "资源文件未找到: {$file}");
+            abort(404, 'Resource not found');
         }
 
         // MIME 类型映射表
@@ -211,26 +219,66 @@ class AssetController extends Controller
         // 获取文件扩展名并设置 Content-Type
         $extension = strtolower(pathinfo($file, PATHINFO_EXTENSION));
         $contentType = $mimeTypes[$extension] ?? 'application/octet-stream';
+        if ($extension === 'css' || $extension === 'js') {
+            $contentType .= '; charset=utf-8';
+        }
 
         // 设置缓存相关的响应头
         $headers = [
             'Content-Type'  => $contentType,
-            'Cache-Control' => 'public, max-age=31536000', // 1年缓存（31,536,000秒）
+            'Cache-Control' => 'public, max-age=31536000, immutable', // 1年缓存（31,536,000秒）+ 不可变
+            'X-Content-Type-Options' => 'nosniff',
+            'Access-Control-Allow-Origin' => '*',
             'Expires'       => gmdate('D, d M Y H:i:s \G\M\T', time() + 31536000),
         ];
 
-        // 添加 ETag 用于客户端缓存验证
-        $etag = md5($path . filemtime($path));
+        // 添加 ETag 用于客户端缓存验证（带双引号，符合 HTTP 规范）
+        $etag = '"' . md5($realPath . (string) @filemtime($realPath)) . '"';
         $headers['ETag'] = $etag;
 
         // 检查客户端是否已有缓存的版本（304 Not Modified）
-        $clientEtag = request()->header('If-None-Match');
-        if ($clientEtag && $clientEtag === $etag) {
+        $clientEtag = '';
+        try {
+            if (function_exists('request') && function_exists('app') && app()->bound('request')) {
+                $incoming = request();
+                if (is_object($incoming) && method_exists($incoming, 'header')) {
+                    // 支持逗号分隔的多个 ETag 与 W/ 弱校验前缀
+                    $rawEtag = (string) $incoming->header('If-None-Match', '');
+                    foreach (explode(',', $rawEtag) as $candidate) {
+                        $candidate = trim($candidate);
+                        if ($candidate === '*') {
+                            $clientEtag = $candidate;
+                            break;
+                        }
+                        if (preg_match('/^(?:W\/)?(.+)$/', $candidate, $m) && trim($m[1], '" ') === trim($etag, '"')) {
+                            $clientEtag = $candidate;
+                            break;
+                        }
+                    }
+                }
+            }
+        } catch (\Throwable) {
+            $clientEtag = '';
+        }
+        if ($clientEtag !== '') {
+            $headers['Content-Length'] = '0';
             return new Response('', 304, $headers);
         }
 
-        // 返回文件内容
-        return response()->file($path, $headers);
+        // 返回文件内容：优先使用 Symfony BinaryFileResponse（不强依赖 Laravel 响应工厂，
+        // 也避免 response()->file 需要容器绑定 ResponseFactory/路由）
+        try {
+            $binary = new \Symfony\Component\HttpFoundation\BinaryFileResponse($realPath);
+            $binary->headers->add($headers);
+            $binary->headers->set('Content-Length', (string) filesize($realPath));
+            $binary->setAutoEtag(false);
+            return $binary;
+        } catch (\Throwable) {
+            // 极端情况下回退直接读取内容
+        }
+
+        $content = @file_get_contents($realPath);
+        return new Response($content === false ? '' : $content, $content === false ? 500 : 200, $headers);
     }
 
     /**
@@ -246,11 +294,10 @@ class AssetController extends Controller
      */
     protected function cacheResponse(Response $response): Response
     {
-        // 设置共享最大缓存时间（1年 = 31,536,000秒）
+        // 设为 public 后 sharedMaxAge 才会被代理缓存采用；静态资源含 URL 版本，可安全长缓存
+        $response->setPublic();
         $response->setSharedMaxAge(31536000);
-        // 设置私有最大缓存时间
         $response->setMaxAge(31536000);
-        // 设置过期时间为1年后
         $response->setExpires(new DateTime('+1 year'));
 
         return $response;

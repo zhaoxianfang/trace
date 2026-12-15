@@ -2,8 +2,6 @@
 
 namespace zxf\Trace\Traits;
 
-use Exception;
-
 /**
  * 基础信息收集 Trait
  *
@@ -23,37 +21,62 @@ trait InfoCollectorTrait
      */
     private function getBaseInfo($sqlTimes = 0): array
     {
-        $runtime = round(microtime(true) - $this->startTime, 3);
+        $startTime = is_float($this->startTime) && $this->startTime > 0 ? $this->startTime : microtime(true);
+        $runtime = round(max(0.0, microtime(true) - $startTime), 3);
+        $startMemory = $this->startMemory > 0 ? $this->startMemory : memory_get_usage();
         $reqs = $runtime > 0 ? number_format(1 / $runtime, 2) : '∞';
+        $requestMethod = '-';
+        $requestUrl = '-';
+        $request = is_object($this->request) ? $this->request : null;
+        if ($request !== null) {
+            try {
+                $requestMethod = $request->method();
+                $requestUrl = $request->fullUrl();
+            } catch (\Throwable $e) {
+                // 请求对象异常时保留占位
+            }
+        }
+
         $base = [
-            '请求信息' => $this->request->method() . ' ' . $this->request->fullUrl(),
+            '请求信息' => $requestMethod . ' ' . $requestUrl,
             '运行时间' => $runtime . '秒',
             '吞吐率' => $reqs . ' req/s',
-            '内存消耗' => size_format(memory_get_usage() - $this->startMemory),
+            '内存消耗' => size_format(max(0, memory_get_usage() - $startMemory)),
             '查询时间' => $sqlTimes . '秒',
         ];
 
         try {
-            if ($this->request->session()) {
-                $base['会话信息'] = 'SESSION_ID=' . $this->request->session()->getId();
+            if ($request !== null) {
+                $session = $request->session();
+                if ($session && method_exists($session, 'getId')) {
+                    $base['会话信息'] = 'SESSION_ID=' . $session->getId();
+                }
             }
-        } catch (Exception $e) {
+        } catch (\Throwable $e) {
             $base['会话信息'] = 'SESSION_ID=';
         }
 
-        $base['PHP Version'] = phpversion();
-        $base['Laravel Version'] = $this->app->version();
-        $base['Environment'] = $this->app->environment();
-        $base['Locale'] = $this->app->getLocale();
+        $base['PHP Version'] = PHP_VERSION;
+        try {
+            $base['Laravel Version'] = $this->app ? $this->app->version() : '-';
+            $base['Environment'] = $this->app ? $this->app->environment() : '-';
+            $base['Locale'] = $this->app ? $this->app->getLocale() : '-';
+        } catch (\Throwable $e) {
+            $base['Laravel Version'] = $base['Laravel Version'] ?? '-';
+            $base['Environment'] = $base['Environment'] ?? '-';
+            $base['Locale'] = $base['Locale'] ?? '-';
+        }
 
         // DB 数据库连接信息
         try {
             $dbConfig = \Illuminate\Support\Facades\DB::connection()->getConfig();
-            $username = $dbConfig['username'] ?? '-';
+            $username = (string) ($dbConfig['username'] ?? '-');
 
-            $base['DB Driver'] = ($dbConfig['driver'] ?? '-') . '(' . $this->maskIP($dbConfig['host'] ?? '-') . ') ' . ($dbConfig['charset'] ?? '-');
-            $base['DB Connect'] = ($dbConfig['database'] ?? '-') . '(' . substr($username, 0, 2) . '***' . substr($username, -2) . ')';
-        } catch (Exception $e) {
+            $host = (string) ($dbConfig['host'] ?? '-');
+            $database = (string) ($dbConfig['database'] ?? '-');
+            $base['DB Driver'] = ($dbConfig['driver'] ?? '-') . '(' . $this->maskIP($host) . ') ' . ($dbConfig['charset'] ?? '-');
+            $base['DB Connect'] = $database . '(' . $this->maskUsername($username) . ')';
+        } catch (\Throwable $e) {
             $base['DB Driver'] = '-';
             $base['DB Connect'] = '-';
         }
@@ -81,7 +104,7 @@ trait InfoCollectorTrait
                     $usageRate = round(($useSpace / $totalSpace) * 100, 2) . '%';
                     $base['Disk Space'] = 'total:' . size_format($totalSpace) . '; used:' . size_format($useSpace) . '; free:' . size_format($freeSpace) . '; usage:' . $usageRate;
                 }
-            } catch (Exception $e) {
+            } catch (\Throwable $e) {
                 // 忽略磁盘空间获取错误
             }
         }
@@ -97,15 +120,18 @@ trait InfoCollectorTrait
     private function getSessionInfo(): array
     {
         try {
-            $session = app('session');
-            if (empty($session)) {
-                return $_SESSION ?? [];
+            if (function_exists('app') && app()->bound('session')) {
+                $session = app('session');
+                if (is_object($session) && method_exists($session, 'all')) {
+                    $data = $session->all();
+                    return is_array($data) ? $data : [];
+                }
             }
-
-            return $session->all();
-        } catch (Exception $e) {
-            return [];
+        } catch (\Throwable $e) {
+            // 会话不可用（如 CLI / 无状态请求）时按空数组处理
         }
+
+        return is_array($_SESSION ?? null) ? $_SESSION : [];
     }
 
     /**
@@ -115,18 +141,47 @@ trait InfoCollectorTrait
      */
     private function getRequestInfo(): array
     {
-        return [
-            'path' => $this->request->path(),
-            'status_code' => $this->response->getStatusCode(),
-            'format' => $this->request->getRequestFormat(),
-            'content_type' => $this->response->headers->get('Content-Type') ?: 'text/html',
-            'host' => $this->request->host(),
-            'ip' => $this->request->ip(),
-            'request_query' => $this->request->query->all(),
-            'request_request' => $this->request->request->all(),
-            'request_headers' => $this->request->headers->all(),
-            'response_headers' => $this->response->headers->all(),
-        ];
+        $request = is_object($this->request) ? $this->request : null;
+        if ($request === null) {
+            return [];
+        }
+        $response = is_object($this->response) ? $this->response : null;
+
+        try {
+            return [
+                'path' => $request->path(),
+                'status_code' => $response && method_exists($response, 'getStatusCode') ? $response->getStatusCode() : 0,
+                'format' => $request->getRequestFormat(),
+                'content_type' => $response && isset($response->headers) ? ($response->headers->get('Content-Type') ?: 'text/html') : 'text/html',
+                'host' => $request->host(),
+                'ip' => $request->ip(),
+                'request_query' => $request->query->all(),
+                'request_request' => $request->request->all(),
+                'request_headers' => $request->headers->all(),
+                'response_headers' => $response && isset($response->headers) ? $response->headers->all() : [],
+            ];
+        } catch (\Throwable $e) {
+            return [];
+        }
+    }
+
+    /**
+     * 用户名脱敏（过短用户名不暴露原文）
+     */
+    private function maskUsername(string $username): string
+    {
+        if ($username === '' || $username === '-') {
+            return '-';
+        }
+        $length = strlen($username);
+        if ($length <= 2) {
+            return '***';
+        }
+        if ($length <= 4) {
+            return substr($username, 0, 1) . '***' . substr($username, -1);
+        }
+
+        return substr($username, 0, 2) . '***' . substr($username, -2);
     }
 
     /**

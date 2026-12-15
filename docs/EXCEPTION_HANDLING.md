@@ -504,3 +504,44 @@ Route::get('/fatal', function () {
 - 源码注释
 - `storage/logs/` 中的日志
 - 浏览器开发者工具中的网络响应
+
+## PHP 8.6+ / Laravel 13 兼容说明
+
+### 异常 code 归一化
+
+PHP 8.4+ 的 `Throwable::getCode()` 允许自定义异常声明更宽的类型（可为 `string`），
+`PDOException` 等内置异常在部分调用链下也会返回 SQLSTATE 字符串。本包在以下入口统一归一化：
+
+- `ExceptionTrait::normalizeExceptionCode(mixed $code): int` — 纯数字字符串转 int，其余（SQLSTATE、非数字、非法浮点）视为 0；
+- `ExceptionTrait::setStatusCode()` — 仅接受 `[100, 599]` 的合法 HTTP 状态码，业务码越界回退 500（不再出现 "Cannot assign string to property Handle::$code of type int"）；
+- `ExceptionCodeTrait::normalizeHttpCode()` — 所有对外响应状态码出口（`respJson` / `respView` / `respText`）统一收敛；
+- `TraceExceptionHandler::getExceptionHash()` — 哈希计算同样归一化。
+
+### Laravel 13 异常处理接入
+
+```php
+// bootstrap/app.php
+use Illuminate\Foundation\Configuration\Exceptions;
+use zxf\Trace\CustomExceptionHandler;
+
+->withExceptions(function (Exceptions $exceptions): void {
+    CustomExceptionHandler::handle($exceptions, function (int $code, string $message, \Throwable $e) {
+        if ($code === 401) {
+            return redirect()->route('login');
+        }
+        return null;
+    }, [401], [\Illuminate\Auth\AuthenticationException::class]);
+})
+```
+
+要点：
+- `CustomExceptionHandler::handle()` 回调内部延迟解析容器中的 `trace` 实例，不依赖 ServiceProvider 注册顺序；
+- 同时注册 `render` 与 `report` 回调；`report` 返回 `false` 保持后续链继续执行；
+- 自定义回调/模块处理器/兜底渲染失败时返回 `Response`（不再 `exit(1)`），保留 Laravel 的异常响应链与 `terminate` 流程。
+
+### 底线渲染不再 exit
+
+`TraceExceptionHandler::doRender()` 与 `CustomExceptionHandler::handleExceptionRender()` 的
+异常兜底通过 `EmergencyRenderer::makeResponse()` 构建 `Illuminate\Http\Response` 并返回，
+不会在异常处理链中强制结束进程。仅 `FallbackExceptionHandler`（致命错误 shutdown 阶段）与
+`InfiniteLoopGuard` 会在无框架可用时直接输出并退出。

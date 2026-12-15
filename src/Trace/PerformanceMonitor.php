@@ -45,6 +45,10 @@ class PerformanceMonitor
      */
     public static function start(string $name, array $metadata = []): void
     {
+        // 活跃计时器上限保护（未调用 end 的计时器不无限累积）
+        if (! isset(self::$timers[$name]) && count(self::$timers) >= 100) {
+            array_shift(self::$timers);
+        }
         self::$timers[$name] = [
             'start_time' => microtime(true),
             'start_memory' => memory_get_usage(true),
@@ -83,9 +87,12 @@ class PerformanceMonitor
         // 存储指标
         self::$metrics[$name][] = $metrics;
 
-        // 限制存储数量防止内存泄漏
+        // 限制存储数量防止内存泄漏（各类操作名数量也做上限保护）
         if (count(self::$metrics[$name]) > 100) {
             array_shift(self::$metrics[$name]);
+        }
+        if (count(self::$metrics) > 100) {
+            array_shift(self::$metrics);
         }
 
         unset(self::$timers[$name]);

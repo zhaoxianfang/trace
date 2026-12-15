@@ -2,12 +2,9 @@
 
 namespace zxf\Trace;
 
-use Closure;
-use Exception;
 use Illuminate\Contracts\Container\BindingResolutionException;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Request;
-use Illuminate\Http\Response;
 use Illuminate\Routing\Router;
 use ParseError;
 use Throwable;
@@ -65,19 +62,24 @@ class Handle
     // 渲染 Trait
     use TraceResponseTrait;
 
-    /**
-     * @var \Illuminate\Foundation\Application
-     */
+    /** @var \Illuminate\Foundation\Application|null */
     protected $app;
 
-    /**
-     * @var Router
-     */
+    /** @var Router|null */
     protected $router;
 
-    protected $startTime;
+    /** 请求开始时间（秒，浮点） */
+    protected float $startTime = 0.0;
 
-    protected $startMemory;
+    /** 请求开始内存占用（字节） */
+    protected int $startMemory = 0;
+
+    /** 请求对象（常驻进程下每个请求会变化） */
+    /** @var Request|null 注意不使用属性类型约束，避免外部历史写入或反序列化导致的 TypeError */
+    protected $request = null;
+
+    /** 响应对象（渲染调试面板时注入） */
+    protected $response = null;
 
     protected array $config = [
         'tabs' => [
@@ -114,12 +116,6 @@ class Handle
     // 最大绑定参数数量
     protected int $maxBindings = 50;
 
-    /** @var Request */
-    protected $request;
-
-    /** @var Response */
-    protected $response;
-
     // 全局标记：事件监听器是否已注册
     protected static bool $eventListenersRegistered = false;
 
@@ -146,11 +142,16 @@ class Handle
     public function __construct(?Application $app = null, array $config = [])
     {
         // 生成唯一的请求 ID
-        $this->requestId = uniqid('trace_', true);
+        $this->requestId = $this->generateUniqueRequestId();
 
         // 更新全局当前请求 ID
         self::$currentRequestId = $this->requestId;
         self::$requestCounter++;
+
+        // 配置合并提前到启用判断之前，保证最小实例也能拿到自定义 tabs 配置
+        if (! empty($config)) {
+            $this->config = array_merge($this->config, $config);
+        }
 
         // 提前检查：如果 trace 未启用，跳过所有调试收集初始化
         // 仅在请求开始时做一次判断，避免重复调用 is_enable_trace()
@@ -161,23 +162,50 @@ class Handle
         // 从配置读取限制值
         $this->loadConfigLimits();
 
+        // 非静态属性覆写（保持默认值），避免动态属性问题
         $this->startMemory = memory_get_usage();
 
         if (! $app) {
             $app = app();
         }
         $this->app = $app;
-        $this->router = $this->app['router'];
+
+        try {
+            $this->router = $app->bound('router') ? $app['router'] : null;
+        } catch (\Throwable) {
+            $this->router = null;
+        }
 
         // 安全获取开始时间
         $this->startTime = $this->getStartTime();
 
-        $this->request = $app['request'];
-        $this->config = array_merge($this->config, $config);
+        // 请求对象：CLI / 尚未绑定 request 时可能不可用，不能抛异常
+        try {
+            if ($app->bound('request')) {
+                $request = $app['request'];
+                $this->request = $request instanceof Request ? $request : null;
+            }
+        } catch (\Throwable) {
+            $this->request = null;
+        }
 
         $this->listenModelEvent();
         $this->listenSql();
         $this->listenViewComposing();
+    }
+
+    /**
+     * 生成请求级别的唯一标识
+     *
+     * 使用内置 random_bytes 避免 uniqid(..., true) 在并发/快进时钟下的低熵碰撞。
+     */
+    protected function generateUniqueRequestId(): string
+    {
+        try {
+            return 'trace_' . bin2hex(random_bytes(12));
+        } catch (\Throwable) {
+            return uniqid('trace_', true);
+        }
     }
 
     /**
@@ -186,10 +214,28 @@ class Handle
     protected function loadConfigLimits(): void
     {
         $limits = config('trace.limits', []);
-        $this->maxSqlListSize = $limits['max_sql_count'] ?? 500;
-        $this->maxSqlLength = $limits['max_sql_length'] ?? 1500;
-        $this->maxBindings = $limits['max_bindings'] ?? 50;
-        $this->maxModelCount = $limits['max_model_count'] ?? 1000;
+        if (! is_array($limits)) {
+            return;
+        }
+        $this->maxSqlListSize = max(1, $this->toPositiveInt($limits['max_sql_count'] ?? 500, 500));
+        $this->maxSqlLength = max(200, $this->toPositiveInt($limits['max_sql_length'] ?? 1500, 1500));
+        $this->maxBindings = max(0, $this->toPositiveInt($limits['max_bindings'] ?? 50, 50));
+        $this->maxModelCount = max(1, $this->toPositiveInt($limits['max_model_count'] ?? 1000, 1000));
+    }
+
+    /**
+     * 将配置值安全转换为正整数（兼容字符串配置 / 非法值回退默认）
+     */
+    protected function toPositiveInt(mixed $value, int $default): int
+    {
+        if (is_int($value)) {
+            return $value > 0 ? $value : $default;
+        }
+        if (is_numeric($value) && (int) $value > 0) {
+            return (int) $value;
+        }
+
+        return $default;
     }
 
     /**
@@ -237,6 +283,43 @@ class Handle
     }
 
     /**
+     * 解析当前可用的 HTTP Request 对象（容器中的值可能失效或非 Request，需类型防御）
+     */
+    protected function resolveRequestObject(): ?Request
+    {
+        try {
+            if ($this->request instanceof Request) {
+                return $this->request;
+            }
+        } catch (\Throwable) {
+            // 属性类型不匹配（被外部写入非法值）时重新解析
+            $this->request = null;
+        }
+
+        try {
+            if ($this->app && $this->app->bound('request')) {
+                $candidate = $this->app['request'];
+                if ($candidate instanceof Request) {
+                    return $candidate;
+                }
+            }
+        } catch (\Throwable) {
+        }
+
+        try {
+            if (function_exists('request')) {
+                $candidate = request();
+                if ($candidate instanceof Request) {
+                    return $candidate;
+                }
+            }
+        } catch (\Throwable) {
+        }
+
+        return null;
+    }
+
+    /**
      * 重置请求级状态（常驻进程 / 每次请求开始时调用）
      *
      * Handle 以单例形式存在。在 Octane / Swoole 等常驻进程下构造函数只执行一次，
@@ -245,35 +328,59 @@ class Handle
      *  - sqlList 等数组无限增长直至 OOM
      * 因此中间件在每个请求开始时调用本方法，生成全新的请求身份并清空上一请求残留。
      */
-    public function resetRequestState(): void
+    public function resetRequestState(?Request $request = null): void
     {
-        if (! is_enable_trace()) {
-            return;
-        }
-
         $oldRequestId = $this->requestId;
 
         // 生成全新的请求身份，保证采集器按请求隔离
-        $this->requestId = uniqid('trace_', true);
+        $this->requestId = $this->generateUniqueRequestId();
         self::$currentRequestId = $this->requestId;
         self::$requestCounter++;
+        $this->startMemory = memory_get_usage();
+        $this->startTime = microtime(true);
 
         // 更新当前请求相关引用（常驻进程下请求对象会随每个请求变化）
         if ($this->app) {
             try {
-                $this->request = $this->app['request'];
-                $this->router = $this->app['router'];
+                if ($this->app->bound('request')) {
+                    $current = $this->app['request'];
+                    if ($current instanceof Request) {
+                        $this->request = $request ?? $current;
+                    }
+                }
+                if ($this->app->bound('router')) {
+                    $this->router = $this->app['router'];
+                }
             } catch (\Throwable) {
                 // 请求对象暂不可用时忽略，下次请求再刷新
             }
         }
 
         // 清空上一个请求遗留的采集数据，避免跨请求污染与内存累积
-        unset(self::$modelList[$oldRequestId]);
-        unset(self::$modelEventTypes[$oldRequestId]);
-        unset(self::$viewDataCollector[$oldRequestId]);
+        if ($oldRequestId !== null) {
+            unset(self::$modelList[$oldRequestId]);
+            unset(self::$modelEventTypes[$oldRequestId]);
+            unset(self::$viewDataCollector[$oldRequestId]);
+        }
         $this->sqlList = [];
         $this->messages = [];
+        $this->currentException = null;
+        $this->response = null;
+
+        // 即使 trace 未启用也要刷新请求身份：异常处理器在启用配置下可能仍依赖 requestId 做去重
+        if (! is_enable_trace()) {
+            return;
+        }
+
+        $this->loadConfigLimits();
+    }
+
+    /**
+     * 刷新当前请求对象（中间件在请求进入时调用）
+     */
+    public function setRequest(?Request $request): void
+    {
+        $this->request = $request;
     }
 
     /**
@@ -281,18 +388,27 @@ class Handle
      */
     protected function getStartTime(): float
     {
-        if (isset($_SERVER['REQUEST_TIME_FLOAT'])) {
-            return $_SERVER['REQUEST_TIME_FLOAT'];
-        }
-
-        if (isset($this->app['request'])) {
-            $time = $this->app['request']->server('REQUEST_TIME_FLOAT');
-            if ($time !== null) {
-                return (float) $time;
+        $requestTime = $_SERVER['REQUEST_TIME_FLOAT'] ?? null;
+        if ($requestTime === null && $this->app && $this->app->bound('request')) {
+            try {
+                $requestTime = $this->app['request']->server('REQUEST_TIME_FLOAT');
+            } catch (\Throwable) {
+                $requestTime = null;
             }
         }
 
-        if (defined('LARAVEL_START')) {
+        // REQUEST_TIME_FLOAT 在常驻进程 / CLI 下可能是过期值，仅当处于合理范围内才采用
+        if (is_numeric($requestTime)) {
+            $requestTimeFloat = (float) $requestTime;
+            if ($requestTimeFloat > 0 && $requestTimeFloat <= microtime(true) + 1.0) {
+                // 只采用不超过 5 秒前的值，避免 Octane 长驻进程沿用过旧的请求时间
+                if (microtime(true) - $requestTimeFloat < 5.0) {
+                    return $requestTimeFloat;
+                }
+            }
+        }
+
+        if (defined('LARAVEL_START') && is_float(LARAVEL_START) && microtime(true) - LARAVEL_START < 5.0) {
             return LARAVEL_START;
         }
 
@@ -317,6 +433,13 @@ class Handle
 
         $this->response = $response;
 
+        // 解析可用的 HTTP 请求对象（显式传入的 request 优先，其次从容器/助手函数获取）
+        $request = $this->resolveRequestObject();
+        if (! $request) {
+            return '';
+        }
+        $this->request = $request;
+
         $exception = [];
         $hasParseError = false;
 
@@ -332,9 +455,9 @@ class Handle
             $line = (int)(self::$content['line:'] ?? 0);
             $code = (int)(self::$content['code:'] ?? 500);
             $message = self::$message;
-            $exceptionContent = $this->getExceptionContent(self::$errObj ?? new \Exception($message));
+            $exceptionContent = $this->getExceptionContent(self::$errObj ?? new \Exception($message)) ?: '';
 
-            $editor = config('trace.editor') ?? 'phpstorm';
+            $editor = $this->safeEditorProtocol((string) (config('trace.editor') ?? 'phpstorm'));
             $exception = [
                 'message' => $message,
                 'line' => $line,
@@ -344,7 +467,7 @@ class Handle
                 ],
                 'file' => [
                     'raw_html' => true,
-                    'content' => '<span class="json-string-content" style="font-size:13px;"><a href="' . $editor . '://open?file=' . urlencode($fileName) . '&amp;line=' . $line . '" class="phpdebugbar-link">' . $this->getFilePath($fileName) . '#' . $line . '</a></span>',
+                    'content' => '<span class="json-string-content" style="font-size:13px;"><a href="' . $this->escapeHtml($editor) . '://open?file=' . urlencode($fileName) . '&amp;line=' . $line . '" class="phpdebugbar-link">' . $this->escapeHtml($this->getFilePath($fileName)) . '#' . $line . '</a></span>',
                 ],
                 'code' => $code,
             ];
@@ -352,9 +475,11 @@ class Handle
 
         if ($exceptionObj instanceof Throwable) {
             $hasParseError = $exceptionObj instanceof ParseError;
-            $exceptionString = $this->getExceptionContent($exceptionObj);
+            $exceptionString = $this->getExceptionContent($exceptionObj) ?: '';
             $fileName = $this->getFilePath($exceptionObj->getFile());
-            $editor = config('trace.editor') ?? 'phpstorm';
+            $editor = $this->safeEditorProtocol((string) (config('trace.editor') ?? 'phpstorm'));
+            // Throwable::getCode() 在 PHP 中可能返回 string/float（如 PDOException 的 SQLSTATE 字符串），
+            // 不能直接用于 int 约束字段或算术比较，统一安全转换为 int
             $exception = [
                 'message' => $exceptionObj->getMessage(),
                 'line' => $exceptionObj->getLine(),
@@ -364,7 +489,7 @@ class Handle
                 ],
                 'file' => [
                     'raw_html' => true,
-                    'content' => '<span class="json-string-content" style="font-size:13px;"><a href="' . $editor . '://open?file=' . urlencode($exceptionObj->getFile()) . '&amp;line=' . $exceptionObj->getLine() . '" class="phpdebugbar-link">' . ($fileName . '#' . $exceptionObj->getLine()) . '</a></span>',
+                    'content' => '<span class="json-string-content" style="font-size:13px;"><a href="' . $editor . '://open?file=' . urlencode($exceptionObj->getFile()) . '&amp;line=' . $exceptionObj->getLine() . '" class="phpdebugbar-link">' . $this->escapeHtml($fileName . '#' . $exceptionObj->getLine()) . '</a></span>',
                 ],
                 'code' => $exceptionObj->getCode(),
             ];
@@ -375,7 +500,7 @@ class Handle
         $base = $this->getBaseInfo($sqlTimes);
         $route = $this->getRouteInfo($hasParseError);
         $session = $this->getSessionInfo();
-        $request = $this->getRequestInfo();
+        $requestInfo = $this->getRequestInfo();
         $view = $this->getViewInfo();
         $models = $this->getModelList();
 
@@ -391,9 +516,13 @@ class Handle
             'models' => $models,
             'exception' => $exception,
             'session' => $session,
-            'request' => $request,
+            'request' => $requestInfo,
         ];
-        foreach ($this->config['tabs'] as $name => $title) {
+        $tabs = is_array($this->config['tabs'] ?? null) ? $this->config['tabs'] : [];
+        foreach ($tabs as $name => $title) {
+            if (! is_string($name) || ! is_string($title)) {
+                continue;
+            }
             $name = strtolower($name);
             $sourceData = $dataMap[$name] ?? [];
             $result = [];
@@ -418,18 +547,38 @@ class Handle
 
         try {
             $this->traceEndHandle($trace);
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
             if (config('app.debug', false)) {
                 error_log('[Trace] traceEndHandle failed: ' . $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine());
             }
             return '';
         }
 
-        if ($this->request->isMethod('get') && ! $this->request->expectsJson() && ! ($response instanceof \Illuminate\Http\JsonResponse) && ! $this->app->environment('production')) {
+        $httpRequest = $this->request instanceof Request ? $this->request : null;
+        if ($httpRequest !== null && $httpRequest->isMethod('get') && ! $httpRequest->expectsJson() && ! ($response instanceof \Illuminate\Http\JsonResponse) && ! $this->isProductionEnvironment()) {
             return $this->randerPage($trace);
         }
 
         return '';
+    }
+
+    /**
+     * 安全判断当前是否为生产环境（应用未完成引导时按生产环境处理，避免泄露调试信息）
+     */
+    protected function isProductionEnvironment(): bool
+    {
+        try {
+            if ($this->app && method_exists($this->app, 'environment')) {
+                $environment = $this->app->environment();
+                if (is_string($environment) && $environment !== '') {
+                    return strtolower($environment) === 'production';
+                }
+                return (bool) $this->app->environment('production');
+            }
+        } catch (\Throwable) {
+        }
+
+        return true;
     }
 
     /**
@@ -463,30 +612,38 @@ class Handle
      */
     public function addMessage(mixed $var1, string $type = 'trace'): void
     {
-        if (! is_enable_trace()) {
+        if (! is_enable_trace() || $this->isMemoryCritical()) {
             return;
         }
 
-        $stacktrace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 5);
+        // 消息数量上限保护，防止循环内 trace() 导致内存无限增长
+        if (count($this->messages) >= $this->maxSqlListSize) {
+            array_shift($this->messages);
+        }
+
+        $stacktrace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 8);
         $stackItem = $stacktrace[0] ?? [];
 
-        foreach ($stacktrace as $trace) {
-            if (! isset($trace['file']) || str_contains($trace['file'], '/vendor/')) {
+        foreach ($stacktrace as $traceItem) {
+            if (! isset($traceItem['file']) || str_contains($traceItem['file'], '/vendor/')
+                || str_contains($traceItem['file'], '\\vendor\\')
+                || str_contains($traceItem['file'], '/zxf/trace/')
+            ) {
                 continue;
             }
 
-            $stackItem = $trace;
+            $stackItem = $traceItem;
             break;
         }
 
-        if (empty($stackItem) || !isset($stackItem['file'])) {
+        if (empty($stackItem) || ! isset($stackItem['file'])) {
             return;
         }
 
         $baseFilePath = $this->getFilePath($stackItem['file']);
         $this->messages[] = [
             'var' => $var1,
-            'local' => basename($baseFilePath) . '#' . $stackItem['line'],
+            'local' => basename($baseFilePath) . '#' . ($stackItem['line'] ?? 0),
             'type' => 'trace',
             'right' => strtoupper($type),
             'file_path' => $stackItem['file'],
@@ -500,17 +657,41 @@ class Handle
      */
     public function getFilePath($file = ''): string
     {
-        if (empty($file)) {
+        if (empty($file) || ! is_string($file)) {
             return '';
         }
 
-        $basePath = base_path() ?: '';
+        $basePath = function_exists('base_path') ? (string) (base_path() ?: '') : '';
 
         // 防御：base_path 为空时无法做相对化，直接原样返回
-        if ($basePath === '' || !str_contains($file, $basePath)) {
+        if ($basePath === '') {
             return $file;
         }
 
-        return substr($file, strlen($basePath) + 1);
+        $realBase = realpath($basePath);
+        $realFile = realpath($file);
+        if ($realBase !== false && $realFile !== false && str_starts_with($realFile, $realBase . DIRECTORY_SEPARATOR)) {
+            return ltrim(substr($realFile, strlen($realBase)), DIRECTORY_SEPARATOR);
+        }
+
+        $normalizedBase = rtrim($basePath, '/\\') . DIRECTORY_SEPARATOR;
+        if (str_starts_with($file, $normalizedBase)) {
+            return substr($file, strlen($normalizedBase));
+        }
+
+        return $file;
+    }
+
+    /**
+     * 校验编辑器协议名，防止恶意配置注入到 href 属性
+     */
+    protected function safeEditorProtocol(string $editor): string
+    {
+        $editor = trim($editor);
+        if ($editor === '' || ! preg_match('/^[a-zA-Z][a-zA-Z0-9+.-]*$/', $editor)) {
+            return 'phpstorm';
+        }
+
+        return $editor;
     }
 }

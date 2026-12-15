@@ -68,6 +68,11 @@ class FallbackExceptionHandler
     private static int $memoryThreshold = 5242880; // 5MB
 
     /**
+     * 初始输出缓冲层级（清理时保留宿主/测试框架自身的缓冲层）
+     */
+    private static ?int $obFloor = null;
+
+    /**
      * 注册兜底处理器
      *
      * 注意：
@@ -140,9 +145,8 @@ class FallbackExceptionHandler
      */
     public static function handleError(int $severity, string $message, string $file, int $line): bool
     {
-        // 临时关闭 PHP 错误显示，防止处理期间产生额外输出
+        // 处理期间关闭错误显示；保留原 error_reporting 以免影响后续框架错误处理（E_ALL 级别由 Laravel 自行接管）
         @ini_set('display_errors', '0');
-        error_reporting(0);
 
         // 始终先调用原始处理器（BootErrorHandler 的处理器）
         // BootErrorHandler 标记关键警告但不渲染不 exit
@@ -153,15 +157,15 @@ class FallbackExceptionHandler
 
         // ★ BootErrorHandler 返回 true → 关键警告已被标记，本处理器执行渲染
         if ($originalResult === true) {
-            // 检查全局变量是否有拦截数据（bootstrap.php 设置 $_trace_last）
+            // 检查全局变量是否有拦截数据（bootstrap.php 设置 $_trace_last），且必须是关键错误
             $lastError = $GLOBALS['_trace_last'] ?? null;
             $isChild = $GLOBALS['_trace_child'] ?? false;
-            if ($lastError !== null && !$isChild) {
+            if ($lastError !== null && ! empty($lastError['critical']) && !$isChild) {
                 // 使用 emergencyRender 进行渲染（不依赖 Laravel）
                 $msg = $lastError['message'] ?? $message;
                 $file2 = $lastError['file'] ?? $file;
                 $line2 = $lastError['line'] ?? $line;
-                EmergencyRenderer::render(new \ErrorException($msg, 0, 500, $file2, $line2), 500);
+                EmergencyRenderer::render(new \ErrorException((string) $msg, 0, E_USER_ERROR, (string) $file2, (int) $line2), 500);
                 exit(1);
             }
             return true;
@@ -205,9 +209,8 @@ class FallbackExceptionHandler
             return;
         }
 
-        // 临时关闭 PHP 错误显示，防止处理期间产生额外输出
+        // 临时关闭 PHP 错误显示，防止处理期间产生额外输出；渲染前再统一抑制
         @ini_set('display_errors', '0');
-        error_reporting(0);
 
         $error = error_get_last();
         if ($error === null) {
@@ -232,11 +235,11 @@ class FallbackExceptionHandler
 
         try {
             $exception = new \ErrorException(
-                $error['message'],
+                (string) ($error['message'] ?? ''),
                 0,
-                $error['type'],
-                $error['file'],
-                $error['line']
+                (int) ($error['type'] ?? E_ERROR),
+                (string) ($error['file'] ?? ''),
+                (int) ($error['line'] ?? 0)
             );
 
             // 记录日志（在低内存模式下简化）
@@ -244,8 +247,8 @@ class FallbackExceptionHandler
                 EmergencyRenderer::logError($exception, 'Fatal Error Handler');
             }
 
-            // 尝试使用 Trace 处理器（如果可用且内存充足）
-            if (!$lowMemory && self::canUseTraceHandler()) {
+            // 尝试使用 Trace 处理器（如果可用且内存充足且框架已就绪）
+            if (!$lowMemory && self::canUseTraceHandler() && self::isFrameworkReady()) {
                 self::handleWithTrace($exception);
             } else {
                 // 使用紧急渲染器（低内存模式下使用简化渲染）
@@ -293,8 +296,8 @@ class FallbackExceptionHandler
             // 记录日志
             EmergencyRenderer::logError($exception, 'Bootstrap Exception Handler');
 
-            // 尝试使用 Trace 处理器（如果可用）
-            if (self::canUseTraceHandler()) {
+            // 尝试使用 Trace 处理器（如果可用且框架已就绪）
+            if (self::canUseTraceHandler() && self::isFrameworkReady()) {
                 self::handleWithTrace($exception);
             } else {
                 // 使用紧急渲染器
@@ -338,8 +341,8 @@ class FallbackExceptionHandler
             // 检查内存
             $lowMemory = self::isLowMemory();
 
-            // 尝试使用 Trace 处理器
-            if (!$lowMemory && self::canUseTraceHandler()) {
+            // 尝试使用 Trace 处理器（需框架已就绪）
+            if (!$lowMemory && self::canUseTraceHandler() && self::isFrameworkReady()) {
                 self::handleWithTrace($exception);
             } else {
                 // 使用紧急渲染器
@@ -451,11 +454,40 @@ class FallbackExceptionHandler
                 return true;
             }
 
+            // Laravel 已启动完成且异常处理器已绑定，说明框架处理链已接管；
+            // 但若该处理器是 Trace 包装器且本次渲染失败（TraceExceptionHandler::rendering），
+            // 仍需要由兜底处理器输出，不能直接放弃
+            if (self::$laravelBooted && function_exists('app')
+                && app()->bound(\Illuminate\Contracts\Debug\ExceptionHandler::class)
+            ) {
+                $handler = app(\Illuminate\Contracts\Debug\ExceptionHandler::class);
+                if ($handler instanceof TraceExceptionHandler && $handler->isRendering()) {
+                    return false;
+                }
+                return true;
+            }
+
             // 注意：禁止调用 set_exception_handler(null) 来探测处理器是否存在，
             // 那会移除当前活跃的 Laravel 异常处理器（致命副作用），
             // 在 shutdown 阶段可能导致异常处理器丢失、错误页面无法渲染。
             // 此处仅依据响应头是否已发送来判断，避免破坏 Laravel 的异常链条。
             return false;
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * 判断框架（容器、视图、响应工厂）是否已就绪，未就绪时放弃使用 Trace 的 Laravel 专属渲染
+     */
+    private static function isFrameworkReady(): bool
+    {
+        try {
+            if (! function_exists('app') || ! function_exists('response')) {
+                return false;
+            }
+            $app = app();
+            return is_object($app) && method_exists($app, 'bound') && $app->bound('view') && $app->bound('router');
         } catch (Throwable) {
             return false;
         }
@@ -506,7 +538,7 @@ class FallbackExceptionHandler
             $isAjax = self::isAjaxRequest();
             $isDebug = self::isDebugMode();
 
-            if ($isDebug && !$isAjax) {
+            if ($isDebug && !$isAjax && self::isFrameworkReady()) {
                 // 调试模式返回详细错误
                 $response = $trace->debug($exception);
             } elseif ($isAjax) {
@@ -516,10 +548,10 @@ class FallbackExceptionHandler
                 $response = self::renderWithBlade($trace::$message, $trace::$code, $exception);
             }
 
-            // 输出响应
+            // 输出响应（仅输出一次，避免 renderWithBlade 内部重复 send）
             if (is_object($response) && method_exists($response, 'send')) {
                 $response->send();
-            } else {
+            } elseif (is_string($response)) {
                 echo $response;
             }
         } catch (Throwable $e) {
@@ -544,7 +576,11 @@ class FallbackExceptionHandler
                 // 降级到 respView
                 if (self::canUseTraceHandler()) {
                     $trace = app('trace');
-                    return $trace->respView($message, $code);
+                    $response = $trace->respView($message, $code);
+                    if (is_object($response) && method_exists($response, 'send')) {
+                        $response->send();
+                    }
+                    return $response;
                 }
                 // 如果连 Trace 处理器都不可用，使用紧急渲染器
                 EmergencyRenderer::render($exception, $code);
@@ -573,10 +609,11 @@ class FallbackExceptionHandler
 
             // 按优先级尝试使用不同的视图
             $viewPriorities = [
-                'trace::errors.unified',    // 新的统一视图
-                'trace::errors.error',      // 通用错误视图
-                'trace::errors.generic',    // 兼容旧版本
-                'trace::emergency',         // 紧急视图
+                'trace::errors.unified',    // 新的统一视图（宿主自定义）
+                'trace::errors.error',      // 通用错误视图（宿主自定义）
+                'trace::errors.generic',    // 兼容旧版本（宿主自定义）
+                'trace::error',             // 包内置错误视图
+                'trace::debug',             // 包内置调试视图
             ];
 
             foreach ($viewPriorities as $viewName) {
@@ -601,7 +638,11 @@ class FallbackExceptionHandler
             // 降级到 respView
             if (self::canUseTraceHandler()) {
                 $trace = app('trace');
-                return $trace->respView($message, $code);
+                $response = $trace->respView($message, $code);
+                if (is_object($response) && method_exists($response, 'send')) {
+                    $response->send();
+                }
+                return $response;
             }
 
             // 最终兜底：使用紧急渲染器
@@ -675,9 +716,10 @@ class FallbackExceptionHandler
             return is_int($statusCode) ? $statusCode : 500;
         }
 
-        // 检查异常代码是否在有效范围内
-        $code = $exception->getCode();
-        if (is_int($code) && $code >= 100 && $code < 600) {
+        // 检查异常代码是否在有效范围内（Throwable::getCode() 可能返回 string）
+        $rawCode = $exception->getCode();
+        $code = is_int($rawCode) ? $rawCode : (is_string($rawCode) && ctype_digit(trim($rawCode)) ? (int) trim($rawCode) : 0);
+        if ($code >= 100 && $code < 600) {
             return $code;
         }
 
@@ -712,6 +754,16 @@ class FallbackExceptionHandler
      */
     private static function isDebugMode(): bool
     {
+        try {
+            if (function_exists('config')) {
+                $configured = config('app.debug');
+                if (is_bool($configured)) {
+                    return $configured;
+                }
+            }
+        } catch (Throwable) {
+        }
+
         // 多维度检查调试模式，与 bootstrap.php _t_dbg() 保持一致
         $debug = $_ENV['APP_DEBUG'] ?? $_SERVER['APP_DEBUG'] ?? getenv('APP_DEBUG') ?? false;
 
@@ -729,10 +781,18 @@ class FallbackExceptionHandler
      */
     private static function lastResortOutput(string $message): void
     {
-        // 清除所有输出缓冲
+        // 清除输出缓冲（保留最底层的宿主/测试框架缓冲）
+        $floor = self::$obFloor ?? (self::$obFloor = ob_get_level());
         $level = ob_get_level();
-        for ($i = 0; $i < $level; $i++) {
+        $guard = 0;
+        while ($level > $floor && $guard < 10) {
             @ob_end_clean();
+            $newLevel = ob_get_level();
+            if ($newLevel === $level) {
+                break;
+            }
+            $level = $newLevel;
+            $guard++;
         }
 
         // 临时关闭 PHP 错误显示

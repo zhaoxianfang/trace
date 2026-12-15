@@ -97,20 +97,30 @@ class TraceMiddleware
             return $response;
         }
 
-        // 获取 Trace 处理器实例
-        $this->handle = app('trace');
+        // 获取 Trace 处理器实例（确保类型正确）
+        $trace = app('trace');
+        if (! $trace instanceof Handle) {
+            $response = $next($request);
+            self::$processedRequests[$requestId] = time();
+            return $response;
+        }
+        $this->handle = $trace;
 
         // 重置请求级状态：保证常驻进程（Octane/Swoole）下各请求数据隔离，
         // 清空上一请求残留的采集数据，避免串味与内存累积；
         // 同时重置死循环防护器的计时/计数（其静态状态在常驻进程下不会自动归零）。
-        $this->handle->resetRequestState();
+        $this->handle->resetRequestState($request);
         \zxf\Trace\InfiniteLoopGuard::reset();
+        Handle::markResponseHandled(false);
 
         // 注册 shutdown 处理函数（处理 die/exit 的情况）
         $this->handle->registerShutdownHandle($request);
 
         // 执行下一个中间件并获取响应
         $response = $next($request);
+
+        // 标记此请求已由正常链路处理，shutdown 兜底不再重复注入
+        Handle::markResponseHandled(true);
 
         // 标记此请求已处理
         self::$processedRequests[$requestId] = time();
@@ -123,7 +133,7 @@ class TraceMiddleware
         // 在响应发送到浏览器前处理 Trace 内容
         try {
             return $this->handle->renderTraceStyleAndScript($request, $response);
-        } catch (\Exception) {
+        } catch (\Throwable) {
             // 如果 Trace 处理失败，返回原始响应（静默处理）
             return $response;
         }
@@ -163,14 +173,19 @@ class TraceMiddleware
      */
     protected function shouldHandleResponse(SymfonyResponse $response, Request $request): bool
     {
-        // 检查是否为文件下载响应（BinaryFileResponse）
-        if ($response instanceof BinaryFileResponse) {
+        // 检查是否为文件下载响应（BinaryFileResponse）/ 流式响应
+        if ($response instanceof BinaryFileResponse || $response instanceof \Symfony\Component\HttpFoundation\StreamedResponse) {
             return false;
         }
 
         // 检查是否为 JSON 响应（JsonResponse）
         // JSON 响应不需要注入 HTML 内容，直接返回 false
         if ($response instanceof JsonResponse) {
+            return false;
+        }
+
+        // 仅处理 GET 请求的 HTML 页面；POST 等响应不做 HTML 注入（其响应体可能为 JSON/流）
+        if (method_exists($request, 'isMethod') && ! $request->isMethod('get')) {
             return false;
         }
 
@@ -212,29 +227,33 @@ class TraceMiddleware
      *
      * @return Response
      */
-    public function terminate($request, $response)
+    public function terminate($request, $response): void
     {
         try {
-            // 如果 trace 未启用或 handle 未初始化，跳过清理
+            // 如果 handle 未初始化，至少清理请求跟踪记录
             if ($this->handle === null) {
-                return $response;
+                if (is_object($request)) {
+                    unset(self::$processedRequests[spl_object_id($request)]);
+                }
+                return;
             }
 
             // 获取请求对象 ID
-            $requestId = spl_object_id($request);
-
-            // 清理已处理请求跟踪
-            unset(self::$processedRequests[$requestId]);
+            $requestId = is_object($request) ? spl_object_id($request) : null;
+            if ($requestId !== null) {
+                unset(self::$processedRequests[$requestId]);
+            }
 
             // 清理 TraceExceptionHandler 中的请求级别异常哈希
             if ($this->handle->getRequestId()) {
                 TraceExceptionHandler::clearRequestExceptions($this->handle->getRequestId());
             }
 
-        } catch (\Exception $e) {
+            // 清空当前请求残留的采集状态，避免常驻进程下的数据泄漏
+            $this->handle->resetRequestState();
+
+        } catch (\Throwable $e) {
             // 静默处理异常，避免影响主流程
         }
-
-        return $response;
     }
 }

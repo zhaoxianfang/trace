@@ -16,6 +16,8 @@ class ViewGuard
     private static array $allowedViews = [
         'trace::error',
         'trace::debug',
+        'trace::emergency',
+        'trace::fatal',
     ];
 
     /**
@@ -23,6 +25,9 @@ class ViewGuard
      */
     private static array $internalViews = [
         'trace::panel',
+        'trace::components.json-display',
+        'trace::components.sql-group',
+        'trace::components.trace-item',
     ];
 
     /**
@@ -69,15 +74,22 @@ class ViewGuard
     public static function isInternalCall(): bool
     {
         // 获取调用栈
-        $trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 20);
+        $backtrace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 20);
 
-        // 遍历调用栈，检查是否有来自 zxf\Trace 命名空间的调用
-        foreach ($trace as $frame) {
-            if (isset($frame['class'])) {
-                foreach (self::$internalNamespaces as $namespace) {
-                    if (str_starts_with($frame['class'], $namespace)) {
-                        return true;
-                    }
+        // 逐帧检查：跳过 ViewGuard 自身帧（isInternalCall 与 canAccess 的调用栈帧），
+        // 其余任意一帧来自 zxf\Trace 命名空间即视为内部调用
+        $selfClass = self::class;
+        foreach ($backtrace as $frame) {
+            if (! isset($frame['class'])) {
+                continue;
+            }
+            $frameClass = ltrim($frame['class'], '\\');
+            if ($frameClass === $selfClass || $frameClass === 'self' || $frameClass === 'static') {
+                continue;
+            }
+            foreach (self::$internalNamespaces as $namespace) {
+                if (str_starts_with($frameClass, $namespace)) {
+                    return true;
                 }
             }
         }

@@ -789,11 +789,11 @@
         const memoryEl = document.getElementById('trace-memory');
         
         @if(isset($performance['time']))
-            if (timeEl) timeEl.textContent = '{{ $performance['time'] }}';
+            if (timeEl) timeEl.textContent = @json((string) $performance['time']);
         @endif
-        
+
         @if(isset($performance['memory']))
-            if (memoryEl) memoryEl.textContent = '{{ $performance['memory'] }}';
+            if (memoryEl) memoryEl.textContent = @json((string) $performance['memory']);
         @endif
     @endif
 })();

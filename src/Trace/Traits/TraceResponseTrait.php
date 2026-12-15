@@ -30,7 +30,9 @@ trait TraceResponseTrait
     protected function getEditorConfig(): string
     {
         if (self::$editorConfig === null) {
-            self::$editorConfig = config('trace.editor') ?? 'phpstorm';
+            $editor = (string) (config('trace.editor') ?? 'phpstorm');
+            $editor = trim($editor);
+            self::$editorConfig = preg_match('/^[a-zA-Z][a-zA-Z0-9+.-]*$/', $editor) ? $editor : 'phpstorm';
         }
         return self::$editorConfig;
     }
@@ -46,10 +48,13 @@ trait TraceResponseTrait
     protected function generateEditorLink(string $file, int $line, ?string $displayText = null): string
     {
         $editor = $this->getEditorConfig();
-        $fileName = $this->escapeHtml($displayText ?? str_replace(base_path() ?: '', '', $file));
+        $basePath = function_exists('base_path') ? (string) (base_path() ?: '') : '';
+        $relative = $basePath !== '' ? str_replace($basePath, '', $file) : $file;
+        $fileName = $this->escapeHtml($displayText ?? $relative);
         $safeEditor = $this->escapeHtml($editor);
+        $safeUrl = $this->escapeHtml($editor . '://open?file=' . rawurlencode($file) . '&line=' . $line);
 
-        return '<a href="'.$safeEditor.'://open?file='.urlencode($file).'&amp;line='.$line.'" class="phpdebugbar-link">'.$fileName.'#'.$line.'</a>';
+        return '<a href="'.$safeUrl.'" class="phpdebugbar-link">'.$fileName.'#'.$line.'</a>';
     }
 
     /**
@@ -83,18 +88,18 @@ trait TraceResponseTrait
     protected function canUseBladeViews(): bool
     {
         try {
-            if (!function_exists('view') || !function_exists('app')) {
+            if (! function_exists('view') || ! function_exists('app')) {
                 return false;
             }
 
             $app = app();
-            if (!$app->bound('view')) {
+            if (! $app->bound('view')) {
                 return false;
             }
 
-            // 检查 trace 命名空间是否可用
+            // 检查 trace 命名空间是否可用（实际视图文件为 trace::panel）
             $view = $app->make('view');
-            return $view->exists('trace::trace-panel');
+            return $view->exists('trace::panel');
         } catch (\Throwable $e) {
             $this->logTraceError('Blade views check failed', $e);
             return false;
@@ -396,8 +401,9 @@ HTML;
                 $html .= "<div class='{$class}'>{$value}</div>";
             } else {
                 $typeName = ucfirst(gettype($item));
-                $className = get_class($item);
-                $html .= "<div class='{$class}'>{$typeName}:{$className}</div>";
+                $className = is_object($item) ? get_class($item) : $typeName;
+                $safeClassName = $this->escapeHtml($typeName . ':' . $className);
+                $html .= "<div class='{$class}'>{$safeClassName}</div>";
             }
         } else {
             $diffKeys = array_diff(array_keys($item), ['label', 'right', 'has_html', 'message', 'tips', 'raw_html', 'content', 'is_empty_tips']);
@@ -450,7 +456,7 @@ HTML;
 
         // 参数展开箭头内嵌在内容区域内，与文件路径保持同一行
         if ($paramCount > 0 && !empty($viewParams)) {
-            $jsonString = $this->escapeHtml(json_encode($viewParams, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT));
+            $jsonString = $this->escapeHtml($this->safeJsonEncode($viewParams, JSON_PRETTY_PRINT));
             $contentHtml .= '<span class="json-arrow-pre-wrapper json-arrow-pre-wrapper-inline">';
             $contentHtml .= '<span class="json-arrow" onclick="toggleJson(this)" role="button" tabindex="0" aria-expanded="false" title="展开查看视图参数">▶</span>';
             $contentHtml .= '<pre class="json">' . $jsonString . '</pre>';
@@ -483,14 +489,14 @@ HTML;
      */
     protected function renderDynamicModelItem(array $item): string
     {
-        $modelClass = $this->escapeHtml($item['model_class'] ?? '');
-        $modelId = $this->escapeHtml($item['model_id'] ?? '');
+        $modelClass = $this->escapeHtml((string) ($item['model_class'] ?? ''));
+        $modelId = $this->escapeHtml((string) ($item['model_id'] ?? ''));
         $eventCount = (int)($item['event_count'] ?? 0);
         $hasQueries = !empty($item['has_db_queries']);
         $hasWrites = !empty($item['has_db_writes']);
         $referenceOnly = !empty($item['reference_only']);
-        $filePath = $item['file_path'] ?? '';
-        $events = $item['events'] ?? [];
+        $filePath = (string) ($item['file_path'] ?? '');
+        $events = is_array($item['events'] ?? null) ? $item['events'] : [];
 
         // 左侧：模型类名标签
         $html = "<span class='json-label'>" . $modelClass . "</span>";
@@ -599,7 +605,7 @@ SQL;
         $html .= '</span>';
 
         if (is_array($var) && !empty($var)) {
-            $jsonString = $this->escapeHtml(json_encode($var, JSON_UNESCAPED_UNICODE));
+            $jsonString = $this->escapeHtml($this->safeJsonEncode($var));
             $html .= '<span class="json-arrow-pre-wrapper json-arrow-pre-wrapper-inline">';
             $html .= '<span class="json-arrow" onclick="toggleJson(this)">▶</span>';
             $html .= '<pre class="json">' . $jsonString . '</pre>';
@@ -611,7 +617,7 @@ SQL;
                 $value = $this->escapeHtml(format_param($var));
                 $html .= "<span class='json-string-content'>{$value}</span>";
             } else {
-                $value = $this->escapeHtml((string) $var);
+                $value = $this->escapeHtml(is_object($var) && method_exists($var, '__toString') ? (string) $var : get_debug_type($var));
                 $html .= "<span class='json-string-content'>{$value}</span>";
             }
         }
@@ -659,7 +665,16 @@ SQL;
      */
     protected function escapeHtml(string $text): string
     {
-        return htmlspecialchars($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        return htmlspecialchars($text, ENT_QUOTES | ENT_HTML5 | ENT_SUBSTITUTE, 'UTF-8');
+    }
+
+    /**
+     * 安全 JSON 编码（非法 UTF-8 替换，编码失败时回退）
+     */
+    protected function safeJsonEncode(mixed $value, int $flags = 0): string
+    {
+        $encoded = json_encode($value, $flags | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+        return $encoded === false ? '[]' : $encoded;
     }
 
     /**
@@ -702,33 +717,42 @@ SQL;
             return $response;
         }
 
+        // 响应体必须可读且为字符串：BinaryFileResponse / StreamedResponse 不处理
+        if (! method_exists($response, 'getContent') || $response instanceof \Symfony\Component\HttpFoundation\StreamedResponse) {
+            return $response;
+        }
+        if ($response instanceof \Symfony\Component\HttpFoundation\BinaryFileResponse) {
+            return $response;
+        }
+
+        // 只处理 HTML 响应（JSON / 文件 / 纯文本等一律不注入）
+        $contentType = strtolower((string) $response->headers->get('Content-Type', ''));
+        if ($contentType !== '' && ! str_contains($contentType, 'text/html')) {
+            return $response;
+        }
+        if ($contentType === '') {
+            return $response;
+        }
+
         $traceContent = $this->output($response);
 
         if (empty($traceContent)) {
             return $response;
         }
 
-        $content = $response->getContent();
-
-        // 检查内容是否为空
-        if (empty($content)) {
+        try {
+            $content = $response->getContent();
+        } catch (\Throwable) {
             return $response;
         }
 
-        // 处理非 GET 请求（JSON 响应等）
-        if (! $request->isMethod('get')) {
-            try {
-                $decodedContent = json_decode($content, true);
-                if (is_array($decodedContent)) {
-                    $decodedContent['_debugger'] = $traceContent;
-                    $content = json_encode($decodedContent, JSON_UNESCAPED_UNICODE);
-                    $response->setContent($content);
-                    $response->headers->remove('Content-Length');
-                }
-            } catch (Exception) {
-                // JSON 解析失败（非 JSON 响应），不处理
-                $this->logTraceError('JSON decode failed for non-GET response');
-            }
+        // 检查内容是否为空
+        if (! is_string($content) || $content === '') {
+            return $response;
+        }
+
+        // 仅 GET 请求的 HTML 响应注入面板
+        if (! $request->isMethod('get') || $request->expectsJson()) {
             return $response;
         }
 
@@ -737,11 +761,9 @@ SQL;
 
         // 注入到 </body> 之前
         $posBody = strripos($content, '</body>');
-        $posBodyCase = strripos($content, '</BODY>');
-        $insertPos = max($posBody, $posBodyCase);
 
-        if ($insertPos !== false) {
-            $content = substr($content, 0, $insertPos) . $iframeHtml . substr($content, $insertPos);
+        if ($posBody !== false) {
+            $content = substr($content, 0, $posBody) . $iframeHtml . substr($content, $posBody);
         } else {
             // 回退：尝试在 <body> 标签后插入
             $posBodyStart = stripos($content, '<body');
@@ -761,10 +783,6 @@ SQL;
         $response->setContent($content);
         $response->headers->remove('Content-Length');
 
-        if ($original = $response->getOriginalContent()) {
-            $response->original = $original;
-        }
-
         return $response;
     }
 
@@ -779,21 +797,24 @@ SQL;
      */
     protected function buildIsolatedIframe(string $panelContent): string
     {
-        $iframeId = 'tfrm' . substr(md5(uniqid('', true)), 0, 8);
+        $iframeId = 'tfrm' . bin2hex(random_bytes(4));
         $isBlade = $this->isBladePanel($panelContent);
 
-        if ($isBlade) {
-            // Blade 面板 (trace-debug-panel)：CSS/JS 已内联在输出中
-            $bodyContent = $panelContent;
-        } else {
+        if (! $isBlade) {
             // Heredoc 面板 (trace-tools-box)：需读取并内联 CSS/JS 资源文件
             $css = $this->getAssetContent('trace.css');
             $js = $this->getAssetContent('trace.js');
+            $css = str_ireplace('</style', '<\\/style', $css);
+            $js = str_ireplace('</script', '<\\/script', $js);
+            $panelContent = str_ireplace('</script', '<\\/script', $panelContent);
             $bodyContent = "<style>{$css}</style>\n{$panelContent}\n<script>{$js}</script>";
+        } else {
+            // Blade 面板 (trace-debug-panel)：样式与脚本已内联在模板输出中
+            $bodyContent = $panelContent;
         }
 
         $docHtml = $this->buildIframeDocument($bodyContent);
-        $srcdoc = htmlspecialchars($docHtml, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $srcdoc = htmlspecialchars($docHtml, ENT_QUOTES | ENT_HTML5 | ENT_SUBSTITUTE, 'UTF-8');
 
         $style = $this->getParentIframeStyle($iframeId);
         $script = $this->getParentIframeScript($iframeId);
@@ -851,7 +872,7 @@ SQL;
      */
     protected function getIframeHeightReporter(): string
     {
-        return <<<'JS'
+        $script = <<<'JS'
 <script>
 (function() {
     'use strict';
@@ -904,6 +925,8 @@ SQL;
 })();
 </script>
 JS;
+
+        return str_ireplace('</script', '<\\/script', $script);
     }
 
     /**
@@ -953,8 +976,8 @@ CSS;
      */
     protected function getParentIframeScript(string $iframeId): string
     {
-        $escapedId = addslashes($iframeId);
-        return <<<JS
+        $escapedId = preg_replace('/[^a-zA-Z0-9_-]/', '', $iframeId) ?? '';
+        $script = <<<JS
 <script>
 (function() {
     'use strict';
@@ -1115,6 +1138,9 @@ CSS;
 })();
 </script>
 JS;
+
+        // 防止脚本内容中出现 </script> 提前截断 HTML 文档
+        return str_ireplace('</script', '<\\/script', $script);
     }
 
     /**
@@ -1127,18 +1153,22 @@ JS;
     {
         // 基于当前文件位置推导包根目录
         // __DIR__ = src/Trace/Traits/ → 上溯三级到包根
+        if ($filename === '' || basename($filename) !== $filename || str_contains($filename, '..')) {
+            return '';
+        }
+
         $basePath = dirname(__DIR__, 3);
         $subDir = pathinfo($filename, PATHINFO_EXTENSION); // 'css' or 'js'
         $filePath = $basePath . '/src/Resources/' . $subDir . '/' . $filename;
 
-        if (file_exists($filePath)) {
+        if (file_exists($filePath) && is_file($filePath)) {
             $content = @file_get_contents($filePath);
             return $content !== false ? $content : '';
         }
 
         // 备选：直接在 Resources 根目录查找
         $altPath = $basePath . '/src/Resources/' . ltrim($filename, '/');
-        if (file_exists($altPath)) {
+        if (file_exists($altPath) && is_file($altPath)) {
             $content = @file_get_contents($altPath);
             return $content !== false ? $content : '';
         }

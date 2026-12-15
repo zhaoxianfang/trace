@@ -5,7 +5,6 @@ namespace zxf\Trace\Providers;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Foundation\Console\AboutCommand;
 use Illuminate\Contracts\Debug\ExceptionHandler;
-use Illuminate\Contracts\Http\Kernel;
 use Composer\InstalledVersions;
 use zxf\Trace\Handle;
 use zxf\Trace\Middleware\TraceMiddleware;
@@ -43,8 +42,12 @@ class TraceServiceProvider extends ServiceProvider
         // 加载 Trace 路由文件
         $this->loadRoutesFrom(__DIR__.'/../routes/trace.php');
 
-        // 注册 Trace 中间件到全局中间件栈
-        $this->registerMiddleware(TraceMiddleware::class);
+        // 注册 Trace 中间件到全局中间件栈（仅在 HTTP 内核可用时）
+        try {
+            $this->registerMiddleware(TraceMiddleware::class);
+        } catch (\Throwable $e) {
+            EmergencyRenderer::logError($e, 'TraceMiddlewareRegistration');
+        }
 
         // 发布配置文件到项目配置目录
         $this->publishes([
@@ -56,10 +59,20 @@ class TraceServiceProvider extends ServiceProvider
             __DIR__ . '/../../Resources/views' => resource_path('views/vendor/trace'),
         ], ['trace', 'trace-views']);
 
-        // 将 zxf/trace 版本信息添加到 Laravel about 命令输出中
-        AboutCommand::add('Extend', [
-            'zxf/trace' => fn () => InstalledVersions::getPrettyVersion('zxf/trace') ?? 'unknown',
-        ]);
+        // 将 zxf/trace 版本信息添加到 Laravel about 命令输出中（仅 CLI 且 AboutCommand 存在时）
+        if (class_exists(AboutCommand::class)) {
+            AboutCommand::add('Extend', [
+                'zxf/trace' => function () {
+                    try {
+                        if (class_exists(InstalledVersions::class) && InstalledVersions::isInstalled('zxf/trace')) {
+                            return InstalledVersions::getPrettyVersion('zxf/trace') ?? 'unknown';
+                        }
+                    } catch (\Throwable) {
+                    }
+                    return 'unknown';
+                },
+            ]);
+        }
 
         // 标记 Laravel 已启动完成
         FallbackExceptionHandler::markLaravelBooted();
@@ -126,7 +139,7 @@ class TraceServiceProvider extends ServiceProvider
         // 注册异常处理器（带防止重复初始化检查）
         $this->registerExceptionHandler();
 
-        // 注册引导阶段错误保护
+        // 引导阶段保护（保留钩子，内部已不做破坏性操作）
         $this->registerBootstrapProtection();
     }
 
@@ -157,55 +170,8 @@ class TraceServiceProvider extends ServiceProvider
      */
     private function registerBootstrapProtection(): void
     {
-        // 监听容器解析错误
-        $this->app->beforeResolving(function ($abstract, $parameters) {
-            try {
-                // 检查是否是缓存相关的类
-                if (is_string($abstract) && str_contains($abstract, 'Cache')) {
-                    // 预检查缓存配置
-                    $this->validateCacheConfig();
-                }
-            } catch (\Throwable $e) {
-                EmergencyRenderer::logError($e, 'BootstrapProtection');
-            }
-        });
-    }
-
-    /**
-     * 验证缓存配置
-     *
-     * @return void
-     * @throws \RuntimeException
-     */
-    private function validateCacheConfig(): void
-    {
-        try {
-            $cachePath = storage_path('framework/cache');
-            if (!is_dir($cachePath)) {
-                return;
-            }
-
-            // 检查缓存目录是否可读
-            if (!is_readable($cachePath)) {
-                throw new \RuntimeException("Cache directory is not readable: {$cachePath}");
-            }
-
-            // 检查是否存在损坏的缓存文件（简单的文件大小检查）
-            $files = glob($cachePath . '/*/*.php', GLOB_NOSORT);
-            if ($files === false) {
-                return;
-            }
-
-            foreach (array_slice($files, 0, 10) as $file) {
-                if (!is_file($file) || filesize($file) === 0) {
-                    // 发现空文件，可能是损坏的缓存
-                    @unlink($file);
-                }
-            }
-        } catch (\Throwable $e) {
-            // 记录但不中断
-            EmergencyRenderer::logError($e, 'CacheConfigValidation');
-        }
+        // 容器解析错误由 Laravel 异常处理器接管；此处仅记录调试日志，
+        // 不再在每次解析容器时扫描/删除缓存文件（旧实现的 validateCacheConfig 会 @unlink 宿主缓存文件，属于危险副作用）
     }
 
     /**
@@ -299,16 +265,43 @@ class TraceServiceProvider extends ServiceProvider
      */
     private function registerLegacyExceptionHandler(): void
     {
-        $this->app->singleton(ExceptionHandler::class, function ($app) {
-            // 尝试获取 Laravel 原始的异常处理器
-            try {
-                $originalHandler = $app->make(\Illuminate\Foundation\Exceptions\Handler::class);
-            } catch (\Throwable $e) {
-                // 返回一个最小实现的处理器
-                $originalHandler = new class implements \Illuminate\Contracts\Debug\ExceptionHandler {
+        // 先捕获容器中已有的原始异常处理器（singleton 闭包内再次解析会命中本闭包造成递归）
+        $originalHandler = null;
+        try {
+            if ($this->app->bound(ExceptionHandler::class)) {
+                $originalHandler = $this->app->make(ExceptionHandler::class);
+            }
+        } catch (\Throwable $e) {
+            $originalHandler = null;
+        }
+
+        // 已经包装过 TraceExceptionHandler 时无需重复注册
+        if ($originalHandler instanceof TraceExceptionHandler) {
+            return;
+        }
+
+        $this->app->singleton(ExceptionHandler::class, function ($app) use ($originalHandler) {
+            $handler = $originalHandler;
+
+            // 如果原始处理器就是 Trace 自身，避免无限包装
+            if ($handler instanceof TraceExceptionHandler) {
+                return $handler;
+            }
+
+            // 尚未解析到原始处理器时，从容器/框架默认 Handler 获取（singleton 已替换为当前闭包，直接 make 会递归）
+            if (! $handler instanceof ExceptionHandler) {
+                try {
+                    $handler = $app->make(\Illuminate\Foundation\Exceptions\Handler::class);
+                } catch (\Throwable $e) {
+                    $handler = null;
+                }
+            }
+
+            if (! $handler instanceof ExceptionHandler) {
+                $handler = new class implements ExceptionHandler {
                     public function report(\Throwable $e): void {}
                     public function render($request, \Throwable $e): \Symfony\Component\HttpFoundation\Response {
-                        return response()->json(['error' => $e->getMessage()], 500);
+                        return new \Symfony\Component\HttpFoundation\Response('Server Error', 500, ['Content-Type' => 'text/plain; charset=utf-8']);
                     }
                     public function renderForConsole($output, \Throwable $e): void {}
                     public function shouldReport(\Throwable $e): bool {
@@ -318,7 +311,7 @@ class TraceServiceProvider extends ServiceProvider
             }
 
             // 返回包装后的 Trace 异常处理器
-            return new TraceExceptionHandler($originalHandler);
+            return new TraceExceptionHandler($handler);
         });
     }
 
@@ -329,11 +322,16 @@ class TraceServiceProvider extends ServiceProvider
      */
     protected function registerMiddleware(string $middleware): void
     {
-        // 获取 HTTP 内核实例
-        $kernel = $this->app->make(Kernel::class);
+        // 仅在 HTTP 内核存在且支持全局中间件时注册（CLI / 自定义内核 / 常驻进程安全）
+        if (! $this->app->bound(\Illuminate\Contracts\Http\Kernel::class)) {
+            return;
+        }
 
-        // 将中间件添加到全局中间件栈的最前面
-        $kernel->prependMiddleware($middleware);
+        $kernel = $this->app->make(\Illuminate\Contracts\Http\Kernel::class);
+        if (is_object($kernel) && method_exists($kernel, 'prependMiddleware')) {
+            // 将中间件添加到全局中间件栈的最前面
+            $kernel->prependMiddleware($middleware);
+        }
     }
 
     /**

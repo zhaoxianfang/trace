@@ -99,7 +99,13 @@ trait ExceptionCodeTrait
         530 => '源站IP被冻结', // Origin DNS Error (源站DNS错误); Cloudflare扩展，源站DNS错误或IP被冻结
     ];
 
-    public function getCodeMeg(int $code)
+    /**
+     * 获取状态码对应的中文说明
+     *
+     * @param int $code HTTP 状态码
+     * @return string
+     */
+    public function getCodeMeg(int $code): string
     {
         return self::$codeMap[$code] ?? '未知错误';
     }
@@ -117,8 +123,13 @@ trait ExceptionCodeTrait
      */
     public function normalizeHttpCode(mixed $code): int
     {
-        if (! is_int($code)) {
-            $code = (int) $code;
+        if (is_string($code)) {
+            $code = trim($code);
+            $code = preg_match('/^-?\d+$/', $code) ? (int) $code : 0;
+        } elseif (is_float($code)) {
+            $code = is_finite($code) ? (int) $code : 0;
+        } elseif (is_bool($code) || ! is_int($code)) {
+            $code = 0;
         }
 
         if ($code < 100 || $code > 599) {
@@ -129,22 +140,48 @@ trait ExceptionCodeTrait
     }
 
     /**
+     * 安全格式化当前时间（Carbon/now() 不可用时回退 date()，避免兜底路径再抛异常）
+     */
+    protected function formatCurrentTime(string $format = 'Y-m-d H:i:s'): string
+    {
+        try {
+            if (function_exists('now')) {
+                return now()->format($format);
+            }
+        } catch (\Throwable) {
+        }
+
+        return date($format);
+    }
+
+    /**
      * 展示错误异常给请求者( json )
      */
     public function respJson($message = '出错啦!', $code = 500)
     {
         $code = $this->normalizeHttpCode($code);
+        $message = (string) $message;
 
-        return response()->json([
+        $payload = [
             'success' => false,
             'code' => $code,
             'message' => $message,
             'meta' => [
                 'request_id' => $this->generateRequestId(),
-                'timestamp' => now()->toIso8601String(),
+                'timestamp' => date('c'),
                 'php' => PHP_VERSION,
             ],
-        ], $code);
+        ];
+
+        if (! function_exists('response')) {
+            return $payload;
+        }
+
+        try {
+            return response()->json($payload, $code);
+        } catch (\Throwable) {
+            return new \Symfony\Component\HttpFoundation\JsonResponse($payload, $code);
+        }
     }
 
     /**
@@ -159,11 +196,15 @@ trait ExceptionCodeTrait
     public function respView($message = '出错啦!', $code = 500)
     {
         $code = $this->normalizeHttpCode($code);
+        $message = (string) $message;
 
         try {
-            // 检查视图系统是否可用
-            if (!function_exists('view') || !function_exists('config') || !app()->bound('view')) {
-                return $this->renderFallbackHtml($message, $code);
+            // 检查响应工厂与视图系统是否可用（视图系统缺失时直接使用内联兜底模板）
+            if (! function_exists('response') || ! function_exists('view') || ! function_exists('config')
+                || ! function_exists('app') || ! app()->bound('view')
+                || ! app()->bound('router')
+            ) {
+                return $this->renderInlineFallbackResponse($message, $code);
             }
 
             $view = app('view');
@@ -177,27 +218,27 @@ trait ExceptionCodeTrait
                     'title' => $this->getCodeMeg($code),
                     'isDebug' => config('app.debug', false),
                     'requestId' => $this->generateRequestId(),
-                    'timestamp' => now()->format('Y-m-d H:i:s'),
+                    'timestamp' => $this->formatCurrentTime(),
                 ], $code);
             }
 
-            // 2. 检查应用标准错误视图
+            // 2. 检查应用标准错误视图（统一传入完整视图变量，兼容已发布的自定义错误视图）
+            $sharedViewData = [
+                'code' => $code,
+                'message' => $message,
+                'title' => $this->getCodeMeg($code),
+                'isDebug' => config('app.debug', false),
+                'requestId' => $this->generateRequestId(),
+                'timestamp' => $this->formatCurrentTime(),
+            ];
             if ($view->exists("errors/{$code}")) {
-                return response()->view("errors/{$code}", [
-                    'code' => $code,
-                    'message' => $message,
-                    'isDebug' => config('app.debug', false),
-                ], $code);
+                return response()->view("errors/{$code}", $sharedViewData, $code);
             }
 
             // 检查通用状态码分组视图 (4xx, 5xx)
             $generalCode = substr((string)$code, 0, 1).'xx';
             if ($view->exists("errors/{$generalCode}")) {
-                return response()->view("errors/{$generalCode}", [
-                    'code' => $code,
-                    'message' => $message,
-                    'isDebug' => config('app.debug', false),
-                ], $code);
+                return response()->view("errors/{$generalCode}", $sharedViewData, $code);
             }
 
             // 3. 检查 Trace 包统一错误视图
@@ -208,7 +249,7 @@ trait ExceptionCodeTrait
                     'title' => $this->getCodeMeg($code),
                     'isDebug' => config('app.debug', false),
                     'requestId' => $this->generateRequestId(),
-                    'timestamp' => now()->format('Y-m-d H:i:s'),
+                    'timestamp' => $this->formatCurrentTime(),
                 ], $code);
             }
 
@@ -216,8 +257,30 @@ trait ExceptionCodeTrait
             return $this->renderFallbackHtml($message, $code);
         } catch (\Throwable $e) {
             // 任何视图渲染错误都降级到内置模板
-            return $this->renderFallbackHtml($message, $code);
+            return $this->renderInlineFallbackResponse($message, $code);
         }
+    }
+
+    /**
+     * 内联兜底响应（不依赖视图系统；响应工厂不可用时用 Symfony Response 兜底）
+     */
+    private function renderInlineFallbackResponse(string $message, int $code): \Symfony\Component\HttpFoundation\Response
+    {
+        $title = $this->getCodeMeg($code);
+        $safeMessage = htmlspecialchars($message, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $safeTitle = htmlspecialchars($title, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $html = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>' . $safeTitle . ' - ' . $code . '</title></head>'
+            . '<body style="font-family:sans-serif;text-align:center;padding:40px;"><h1>' . $code . '</h1><p>' . $safeMessage . '</p></body></html>';
+
+        if (function_exists('response')) {
+            try {
+                return response($html, $code)->header('Content-Type', 'text/html; charset=utf-8');
+            } catch (\Throwable) {
+                // 响应工厂依赖容器，容器不可用时走 Symfony 原生响应
+            }
+        }
+
+        return new \Symfony\Component\HttpFoundation\Response($html, $code, ['Content-Type' => 'text/html; charset=utf-8']);
     }
 
     /**
@@ -245,7 +308,7 @@ trait ExceptionCodeTrait
                         'title' => $title,
                         'isDebug' => $isDebug,
                         'requestId' => $requestId,
-                        'timestamp' => now()->format('Y-m-d H:i:s'),
+                        'timestamp' => $this->formatCurrentTime(),
                     ], $code);
                 }
             }
@@ -262,37 +325,64 @@ trait ExceptionCodeTrait
      */
     private function renderInlineFallback(string $message, int $code, string $title): \Illuminate\Http\Response
     {
-        $safeMessage = htmlspecialchars($message, ENT_QUOTES, 'UTF-8');
-        
+        $safeMessage = htmlspecialchars($message, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $safeTitle = htmlspecialchars($title, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $safeHomeUrl = htmlspecialchars($this->resolveHomeUrl(), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+
         $html = <<<HTML
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{$title} - {$code}</title>
+    <meta name="robots" content="noindex, nofollow">
+    <title>{$safeTitle} - {$code}</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
         .container { background: rgba(255,255,255,0.98); border-radius: 20px; box-shadow: 0 20px 60px rgba(0,0,0,0.3); max-width: 500px; width: 100%; padding: 40px; text-align: center; }
         .code { font-size: 72px; font-weight: bold; color: #e53e3e; margin-bottom: 15px; }
         .title { font-size: 22px; color: #2d3748; margin-bottom: 15px; }
-        .message { font-size: 15px; color: #718096; margin-bottom: 25px; line-height: 1.6; }
+        .message { font-size: 15px; color: #718096; margin-bottom: 25px; line-height: 1.6; word-break: break-word; }
         .btn { display: inline-block; padding: 12px 28px; border-radius: 8px; text-decoration: none; font-size: 14px; background: #667eea; color: white; }
     </style>
 </head>
 <body>
     <div class="container">
         <div class="code">{$code}</div>
-        <h1 class="title">{$title}</h1>
+        <h1 class="title">{$safeTitle}</h1>
         <p class="message">{$safeMessage}</p>
-        <a href="/" class="btn">返回首页</a>
+        <a href="{$safeHomeUrl}" class="btn">返回首页</a>
     </div>
 </body>
 </html>
 HTML;
 
         return response($html, $code)->header('Content-Type', 'text/html; charset=utf-8');
+    }
+
+    /**
+     * 解析安全的首页链接（仅允许本站路径，避免配置注入外部跳转）
+     */
+    protected function resolveHomeUrl(): string
+    {
+        $homeUrl = '/';
+        try {
+            if (function_exists('config')) {
+                $configured = config('trace.home_url');
+                if (is_string($configured) && $configured !== ''
+                    && (str_starts_with($configured, '/') || preg_match('#^https?://#i', $configured))
+                ) {
+                    $homeUrl = $configured;
+                }
+            }
+            if (function_exists('url')) {
+                $homeUrl = (string) url('/');
+            }
+        } catch (\Throwable) {
+        }
+
+        return $homeUrl;
     }
 
     /**
@@ -338,12 +428,15 @@ HTML;
     {
         try {
             if (function_exists('request') && request()) {
-                return request()->header('X-Request-ID', substr(md5(uniqid('', true)), 0, 12));
+                $header = (string) request()->header('X-Request-ID', '');
+                if ($header !== '' && preg_match('/^[A-Za-z0-9._-]{1,64}$/', $header)) {
+                    return $header;
+                }
             }
         } catch (\Throwable $e) {
             // 忽略请求获取错误
         }
-        return substr(md5(uniqid('', true)), 0, 12);
+        return substr(bin2hex(random_bytes(6)), 0, 12);
     }
 
     /**
@@ -396,7 +489,7 @@ HTML;
                 }
             } catch (\Throwable) {}
             $out[] = "  \033[0;90m  ID:      \033[0m" . $this->generateRequestId();
-            $out[] = "  \033[0;90m  Time:    \033[0m" . now()->format('Y-m-d H:i:s');
+            $out[] = "  \033[0;90m  Time:    \033[0m" . $this->formatCurrentTime();
             $out[] = '';
             $out[] = "  \033[0;90m" . str_repeat('─', 50) . "\033[0m";
             $out[] = '';

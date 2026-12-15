@@ -306,10 +306,10 @@ class TraceEndService
 
 - **调试模式隔离** — 堆栈/文件路径/内存信息仅 APP_DEBUG=true 时显示
 - **生产友好消息** — 生产环境显示通用错误消息，不暴露敏感信息
-- **HTML 转义** — 所有输出经过 `htmlspecialchars(ENT_QUOTES, 'UTF-8')`
+- **HTML 转义** — 所有输出经过 `htmlspecialchars(ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')`
 - **数据脱敏** — IP/数据库连接信息自动脱敏
-- **路径验证** — 防目录遍历攻击
-- **进程隔离** — 父进程不加载 Laravel，无数据库/Redis 连接
+- **路径验证** — 防目录遍历攻击（资源路由 + 日志目录校验）
+- **进程隔离（可选）** — 仅当 `TRACE_PROCESS_ISOLATION=1` 时启用；默认关闭，避免 PHP-FPM/Octane 下 fork 复制连接句柄
 
 ## 性能优化
 
@@ -333,9 +333,10 @@ class TraceEndService
 
 | 环境 | 支持 |
 |------|------|
+| Laravel 13.x | ✅ |
 | Laravel 12.x | ✅ |
 | Laravel 11.x | ✅ |
-| PHP 8.2 / 8.3 / 8.4 | ✅ |
+| PHP 8.2 / 8.3 / 8.4 / 8.5 / 8.6+ | ✅（`Throwable::getCode()` 返回 string 的异常已统一归一化） |
 | Apache / Nginx | ✅ |
 | PHP-FPM / php artisan serve | ✅ |
 | Swoole / Octane | ✅ |
@@ -360,6 +361,31 @@ A: 需要 `pcntl_fork` 和 `posix_kill` 函数可用（Unix/Linux 默认支持�
 A: 不会。堆栈/文件路径仅调试模式显示，生产环境只输出通用友好消息。
 
 ## 更新日志
+
+### v1.2.1 — PHP 8.6+ / Laravel 13 兼容与全面加固
+
+- PHP 8.6+ 兼容：异常 `getCode()` 可能为 string（自定义异常、PDOException 等），
+  `setStatusCode / isSystemException / getExceptionHash / normalizeHttpCode` 全部统一归一化为 int，
+  修复 `Cannot assign string to property zxf\Trace\Handle::$code of type int`。
+- 修复 `Handle::output()` 中 `$request` 被 `getRequestInfo()` 复用覆盖的缺陷（导致最终请求对象为数组）。
+- `TraceExceptionHandler::doRender()` 与 `CustomExceptionHandler::handleExceptionRender()` 异常兜底改为返回 `Response`（不再 `exit(1)`）。
+- `CustomExceptionHandler` 兼容 Laravel 13 `Exceptions` 配置：延迟解析容器内 `trace` 实例，补齐 `report` 回调注册。
+- `RouteServiceProvider` 不再继承 Laravel 11+ 已移除的 `Foundation\RouteServiceProvider`，资源路由改用原生 `ServiceProvider + boot()`。
+- `AssetController::serve()` 改用 `BinaryFileResponse`，弱化容器/ResponseFactory 依赖，支持 ETag/304 与路径穿越防护。
+- SQL 绑定替换改为按 SQL 词法状态机替换（跳过字符串字面量内的 `?`），数组/日期/对象绑定安全转义，
+  PDO 取事件自身连接，修复多连接串库与字符串截断问题。
+- ViewCollector 修正 Laravel composing 事件参数签名；ModelCollector / RouteCollector 去除对已移除 macro 与默认值的依赖。
+- 视图安全：error/debug 页 escape `title/home_url/editor`，`contact_url` 仅允许 http(s)/mailto/tel，错误行代码转义 ENT_SUBSTITUTE。
+- 视图保护 `ViewGuard` 修复内部调用判定（外部访问 `trace::panel` 返回 false）；`canUseBladeViews()` 修正为检查实际视图 `trace::panel`。
+- `TraceMiddleware`：`$handle === null` 属性未定义修复、`terminate()` 清理当前请求并重置状态、仅 HTML GET 响应注入。
+- `AppEndTrait`：shutdown 钩子增加正常链路标记与 `headers_sent` 保护，避免重复输出响应；容器支持自定义 end handler 注入。
+- `bootstrap.php`：CLI 下不再 `set_exception_handler/set_error_handler` 与 fork 子进程；非关键警告不覆盖异常状态；
+  清理输出缓冲保留宿主层级；`_t_render` 恢复显示设置、修复 CSS `all:unset` 误伤链接。
+- `EmergencyRenderer`：新增 `makeResponse()`（不直接 echo/header）；视图兜底 HTML 全量转义；日志目录仅允许 storage/logs 内；
+  实现 `retention_days` 过期日志清理；`isDebugMode()` 优先读取 config。
+- `FallbackExceptionHandler`：引导阶段归入 EmergencyRenderer；`isLaravelHandlerActive()` 先判断框架就绪与 Trace 渲染状态。
+- 性能与稳定性：InfiniteLoopGuard 输出缓冲保留基础层级、PerformanceMonitor 活跃计时器上限；
+  PerformanceMonitor/InfiniteLoopGuard 增加上限保护；helpers 的 `format_param` 支持 Stringable、`set_protected_attr` 支持静态属性；`preload.php` 覆盖全部核心文件。
 
 ### v3.0.0 — 全面重写
 

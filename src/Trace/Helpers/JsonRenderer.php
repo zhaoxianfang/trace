@@ -41,7 +41,7 @@ class JsonRenderer
                 $html .= '<div class="trace-json-item">';
                 if ($isAssoc) {
                     $html .= '<span class="trace-json-key">"'
-                        . htmlspecialchars((string)$key, ENT_QUOTES, 'UTF-8')
+                        . htmlspecialchars((string) $key, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')
                         . '"</span><span class="trace-json-colon">: </span>';
                 }
                 $html .= self::renderNode($value, $level + 1);
@@ -71,15 +71,16 @@ class JsonRenderer
         if (is_bool($value)) {
             return '<span class="trace-json-boolean">' . ($value ? 'true' : 'false') . '</span>';
         }
-        if (is_numeric($value)) {
-            return '<span class="trace-json-number">' . $value . '</span>';
+        if (is_int($value) || is_float($value)) {
+            return '<span class="trace-json-number">' . htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</span>';
         }
         if (is_string($value)) {
+            // 带引号的字符串（防止数字字符串被误染为数字样式，同时做 HTML 转义防 XSS）
             return '<span class="trace-json-string">"'
-                . htmlspecialchars($value, ENT_QUOTES, 'UTF-8')
+                . htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')
                 . '"</span>';
         }
 
-        return '<span>' . htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8') . '</span>';
+        return '<span>' . htmlspecialchars(is_object($value) ? get_class($value) : (string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</span>';
     }
 }

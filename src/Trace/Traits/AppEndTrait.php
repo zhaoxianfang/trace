@@ -8,11 +8,25 @@ use Illuminate\Support\Facades\Response;
  * 应用结束时的处理 Trait
  *
  * 负责：
- * 1. 注册 shutdown 函数，处理被 die/exit 终止的情况
+ * 1. 注册 shutdown 函数，处理被 die/exit 终止的情况（此时 TraceMiddleware 未执行到后置逻辑）
  * 2. 调用自定义的 Trace 结束处理回调
  */
 trait AppEndTrait
 {
+    /**
+     * 标记当前是否正处于正常响应发送流程（由 TraceMiddleware 设置），
+     * 正常流程中不需要 shutdown 二次处理输出缓冲。
+     */
+    protected static bool $responseHandled = false;
+
+    /**
+     * 标记响应已由正常中间件链处理
+     */
+    public static function markResponseHandled(bool $handled = true): void
+    {
+        self::$responseHandled = $handled;
+    }
+
     /**
      * 注册应用被 die、exit 终止时的处理函数
      *
@@ -21,6 +35,9 @@ trait AppEndTrait
     public function registerShutdownHandle($request): void
     {
         // 使用请求级别的静态标记，防止同一请求中多次注册
+        if (! is_object($request)) {
+            return;
+        }
         $requestId = spl_object_id($request);
         static $registeredRequests = [];
 
@@ -39,25 +56,42 @@ trait AppEndTrait
 
         // 注册 shutdown 函数，在脚本结束时执行
         register_shutdown_function(function () use ($request) {
-            // 静态标记，防止同一请求多次处理响应
             static $responseProcessed = false;
             if ($responseProcessed) {
                 return;
             }
-
-            // 标记响应已处理（提前标记防止递归）
             $responseProcessed = true;
 
-            // 检查是否启用 trace
-            if (! is_enable_trace()) {
+            // 正常请求已由 TraceMiddleware 注入，shutdown 仅在 die/exit 提前终止时兜底
+            if (self::$responseHandled) {
+                return;
+            }
+            // die/exit 终止时，若脚本已输出内容则无法再注入（输出缓冲为空），直接返回
+            if (headers_sent()) {
                 return;
             }
 
-            // 捕获并获取输出缓冲区的内容
-            // 使用循环收集所有缓冲层内容，避免多层 ob 时仅取到最内层而丢失外层内容
+            // 仅在存在输出缓冲（正常 Laravel 响应通过 ob 输出）时处理，避免重复 echo 已发送的响应
+            if (ob_get_level() < 1) {
+                return;
+            }
+
+            if (function_exists('is_enable_trace') && ! is_enable_trace()) {
+                return;
+            }
+
+            // 捕获并获取输出缓冲区的内容（最多清理 20 层，防止死循环）
             $output = '';
-            while (ob_get_level() > 0) {
-                $output = ob_get_clean() . $output;
+            $level = ob_get_level();
+            $guard = 0;
+            while ($level > 0 && $guard < 20) {
+                $chunk = @ob_get_clean();
+                if ($chunk === false) {
+                    break;
+                }
+                $output = $chunk . $output;
+                $level--;
+                $guard++;
             }
 
             // 检查输出是否为空
@@ -65,25 +99,27 @@ trait AppEndTrait
                 return;
             }
 
+            // 仅在 HTML 输出时注入调试面板，JSON/文本直接原样输出
             try {
-                // 创建 Laravel 的 Response 对象
-                $response = Response::make($output, 200);
+                if (! function_exists('app') || ! app()->bound('trace')) {
+                    echo $output;
+                    return;
+                }
+
+                $response = Response::make($output, 200, ['Content-Type' => 'text/html; charset=utf-8']);
 
                 /** @var \zxf\Trace\Handle $trace */
                 $trace = app('trace');
 
-                // 只在 trace 服务可用时执行
-                if ($trace) {
+                if ($trace instanceof \zxf\Trace\Handle) {
                     $resp = $trace->renderTraceStyleAndScript($request, $response);
                     $output = $resp->getContent();
                 }
 
-                // 输出响应内容到浏览器
                 echo $output;
             } catch (\Throwable $e) {
-                // 发生异常时，输出原始内容
                 echo $output;
-                if (config('app.debug', false)) {
+                if (function_exists('config') && config('app.debug', false)) {
                     error_log('[Trace] Shutdown handler error: ' . $e->getMessage());
                 }
             }
@@ -124,8 +160,14 @@ trait AppEndTrait
                 return;
             }
 
-            // 实例化自定义处理类
-            $callClass = new $handleClass();
+            // 实例化自定义处理类（支持容器注入）
+            try {
+                $callClass = function_exists('app') && app()->bound($handleClass)
+                    ? app()->make($handleClass)
+                    : new $handleClass();
+            } catch (\Throwable $e) {
+                $callClass = new $handleClass();
+            }
 
             // 检查 handle 方法是否可调用
             if (! is_callable([$callClass, 'handle'])) {

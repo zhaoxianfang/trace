@@ -13,9 +13,13 @@ if (! function_exists('is_enable_trace')) {
         try {
             $app = app();
 
-            // 命令行下关闭 trace 调试
-            if ($app->runningInConsole()) {
-                return false;
+            // 命令行下关闭 trace 调试；但常驻进程/单元测试通过 HTTP 请求内核处理请求时仍需启用，
+            // 因此仅当没有可用的 HTTP 请求对象时才视为 CLI
+            if ($app->runningInConsole() && ! defined('OCTANE_START')) {
+                $hasHttpRequest = $app->bound('request') && $app['request'] instanceof \Symfony\Component\HttpFoundation\Request;
+                if (! $hasHttpRequest) {
+                    return false;
+                }
             }
 
             // [最高优先级]如果在 config 文件夹下的 trace.php 文件中配置了 enabled 为 true|false 则使用此配置
@@ -30,13 +34,13 @@ if (! function_exists('is_enable_trace')) {
             }
 
             $request = request();
-            if (! $request instanceof \Illuminate\Http\Request) {
+            if (! $request instanceof \Symfony\Component\HttpFoundation\Request) {
                 return false;
             }
 
             // 非生产环境或开启调试模式，且非 JSON 请求，且非静态文件
-            return (! $app->environment('production') || config('app.debug'))
-                && ! $request->expectsJson()
+            return (! ($app->environment() === 'production') || config('app.debug'))
+                && ! (method_exists($request, 'expectsJson') && $request->expectsJson())
                 && ! is_static_file($request->fullUrl(), true);
         } catch (\Throwable) {
             // 出现任何异常时返回 false，避免影响主流程
@@ -63,6 +67,9 @@ if (! function_exists('trace')) {
 
         /** @var \zxf\Trace\Handle $trace */
         $trace = app('trace');
+        if (! $trace instanceof \zxf\Trace\Handle) {
+            return;
+        }
         foreach ($args as $value) {
             $trace->addMessage($value, 'debug');
         }
@@ -82,7 +89,10 @@ if (! function_exists('is_static_file')) {
      */
     function is_static_file(string $url, bool|array $simpleOrCustomExt = true): bool
     {
-        // 解析 URL
+        // 解析 URL（非法 URL 时 parse_url 可能返回 false，避免非字符串非法参数）
+        if ($url === '') {
+            return false;
+        }
         $path = parse_url($url, PHP_URL_PATH);
 
         // 检查 path 是否有效
@@ -149,6 +159,10 @@ if (! function_exists('size_format')) {
             return 'Invalid';
         }
 
+        if ($dec < 0) {
+            $dec = 0;
+        }
+
         if ($size === 0) {
             return '0 B';
         }
@@ -159,17 +173,17 @@ if (! function_exists('size_format')) {
             ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB'];
 
         $pos = 0;
-        $formattedSize = $size;
+        $formattedSize = (float) $size;
 
         while ($formattedSize >= $base && $pos < count($units) - 1) {
             $formattedSize /= $base;
             $pos++;
         }
 
-        // 确保精度不丢失
-        $formattedSize = round($formattedSize, $dec);
+        // 四舍五入后展示；字节单位不显示无意义的小数
+        $formattedSize = round($formattedSize, $pos === 0 ? 0 : $dec);
 
-        return number_format($formattedSize, $dec, '.', '') . ' ' . $units[$pos];
+        return number_format($formattedSize, $pos === 0 ? 0 : $dec, '.', '') . ' ' . $units[$pos];
     }
 }
 
@@ -190,29 +204,38 @@ if (! function_exists('get_trace_module_name')) {
             return module_name();
         }
         try {
-            if (app()->runningInConsole()) {
+            if (app()->runningInConsole() && ! defined('OCTANE_START')) {
                 return $toUnderlineConvert ? 'command' : 'Command';
             }
             if (! empty($request = request()) && ! empty($route = $request->route())) {
                 // Laravel 11+ 的 Route::getAction() 不再保证包含 'namespace' 键，
                 // 使用带默认值的 getAction($key, $default) 并做字符串校验，
                 // 避免 "Undefined array key" 警告以及 explode(null) 抛出 TypeError
-                $routeNamespace = $route->getAction('namespace') ?? '';
+                $routeNamespace = $route->getAction('namespace');
                 if (is_string($routeNamespace) && $routeNamespace !== '') {
-                    $modulesNamespaceArr = array_filter(explode('\\', explode('Http\Controllers', $routeNamespace)[0]));
-                    // 判断 $route->uri() 字符串中是否包含 无路由回调fallback ||
-                    if (! str_contains($route->uri(), 'fallback') && ! empty($modulesNamespaceArr) && ($modulesNamespaceArr[0] ?? '') == trace_modules_name()) {
-                        $moduleName = $modulesNamespaceArr[1] ?? '';
-                        if ($moduleName !== '') {
+                    $namespaceParts = array_values(array_filter(explode('\\', explode('Http\Controllers', ltrim($routeNamespace, '\\'))[0])));
+                    if (! empty($namespaceParts) && $namespaceParts[0] === trace_modules_name()) {
+                        $moduleName = $namespaceParts[1] ?? '';
+                        if ($moduleName !== '' && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $moduleName)) {
                             return $toUnderlineConvert ? strtolower(preg_replace('/(?<=[a-z])([A-Z])/', '_$1', $moduleName)) : $moduleName;
                         }
                     }
                 }
+                // 控制器类名中的模块命名空间（Laravel 11+ 常见：Modules\Foo\Http\Controllers\...）
+                $controller = (string) $route->getAction('controller');
+                if (str_starts_with(ltrim($controller, '\\'), trace_modules_name() . '\\')) {
+                    $parts = explode('\\', ltrim($controller, '\\'));
+                    $moduleName = $parts[1] ?? '';
+                    if ($moduleName !== '' && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $moduleName)) {
+                        return $toUnderlineConvert ? strtolower(preg_replace('/(?<=[a-z])([A-Z])/', '_$1', $moduleName)) : $moduleName;
+                    }
+                }
             }
-            if (! empty($request = request())) {
+            if (! empty($request = request()) && method_exists($request, 'path')) {
                 // 获取 $request->path() 中第一个 / 之前的字符串
-                if ($res = strstr(trim($request->path(), '/'), '/', true)) {
-                    return $res;
+                $firstSegment = strstr(trim($request->path(), '/'), '/', true);
+                if ($firstSegment !== false && $firstSegment !== '') {
+                    return $firstSegment;
                 }
             }
 
@@ -229,7 +252,18 @@ if (! function_exists('get_trace_url_module_name')) {
      */
     function get_trace_url_module_name(?bool $toUnderlineConvert = false): string
     {
-        $module = str(request()->path())->before('/')->lower()->value() ?: 'app';
+        $path = '';
+        try {
+            if (function_exists('request') && request() && method_exists(request(), 'path')) {
+                $path = (string) request()->path();
+            }
+        } catch (\Throwable) {
+        }
+
+        $module = strtolower(trim(explode('/', trim($path, '/'))[0] ?? ''));
+        if ($module === '' || ! preg_match('/^[A-Za-z0-9_-]+$/', $module)) {
+            $module = 'app';
+        }
 
         return $toUnderlineConvert ? $module : \Illuminate\Support\Str::studly($module);
     }
@@ -244,9 +278,14 @@ if (! function_exists('trace_modules_name')) {
     function trace_modules_name(): string
     {
         if (function_exists('modules_name')) {
-            return modules_name();
+            $name = (string) modules_name();
+            if ($name !== '') {
+                return $name;
+            }
         }
-        return config('trace.namespace', 'Modules');
+        $configured = function_exists('config') ? config('trace.namespace', 'Modules') : 'Modules';
+
+        return is_string($configured) && preg_match('/^[A-Za-z_][A-Za-z0-9_\\\\]*$/', $configured) ? $configured : 'Modules';
     }
 }
 
@@ -261,15 +300,15 @@ if (! function_exists('set_protected_attr')) {
      */
     function set_protected_attr($obj, $filed, $value): void
     {
+        if (! is_object($obj) || ! is_string($filed) || $filed === '') {
+            return;
+        }
         $reflectionClass = new ReflectionClass($obj);
-        try {
-            $reflectionClass->setStaticPropertyValue($filed, $value);
-        } catch (\Throwable $err) {
-            $reflectionProperty = $reflectionClass->getProperty($filed);
-            // PHP 8.1+ 不再需要 setAccessible()，默认为 true
-            if (PHP_VERSION_ID < 80100) {
-                $reflectionProperty->setAccessible(true);
-            }
+        $reflectionProperty = $reflectionClass->getProperty($filed);
+        // PHP 8.1+ 不再需要 setAccessible()，默认为 true
+        if ($reflectionProperty->isStatic()) {
+            $reflectionProperty->setValue(null, $value);
+        } else {
             $reflectionProperty->setValue($obj, $value);
         }
     }
@@ -289,8 +328,12 @@ if (! function_exists('format_param')) {
             $value === null   => 'NULL',
             is_bool($value)   => $value ? 'TRUE' : 'FALSE',
             is_string($value) => $value,
-            is_scalar($value) => (string)$value,
-            default => trim(var_export($value, true), "'")
+            is_scalar($value) => (string) $value,
+            is_array($value) => trim(var_export($value, true), "'"),
+            is_object($value) => method_exists($value, '__toString')
+                ? (string) $value
+                : get_class($value) . '#' . spl_object_id($value),
+            default => get_debug_type($value)
         };
     }
 }

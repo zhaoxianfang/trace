@@ -17,6 +17,13 @@ return [
     'enabled' => (bool) env('APP_DEBUG', false),
 
     /**
+     * 首页链接（用于错误页面/调试面板的"返回首页"按钮，仅允许站内路径或 http(s) URL）
+     *
+     * 默认: '/'
+     */
+    'home_url' => '/',
+
+    /**
      * 兜底错误处理配置
      *
      * 用于配置在 Laravel 框架无法正常工作时（如引导阶段异常、致命错误）的错误处理行为
@@ -30,13 +37,13 @@ return [
         // 是否启用兜底错误处理器
         'enabled' => true,
 
-        // 是否在调试模式下也启用兜底处理器（通常只在生产环境启用）【预留】
+        // 是否在调试模式下也启用兜底处理器（当前兜底处理器在调试模式下默认让位给 Laravel）
         'force_enabled' => false,
 
-        // 是否在响应中包含请求ID（便于追踪问题）【预留：当前始终输出】
+        // 是否在响应中包含请求ID（便于追踪问题）
         'include_request_id' => true,
 
-        // 是否在响应中包含时间戳【预留：当前始终输出】
+        // 是否在响应中包含时间戳（当前错误页始终输出时间戳）
         'include_timestamp' => true,
 
         // 自定义错误页面路径（留空使用默认模板）
@@ -47,10 +54,11 @@ return [
             // 是否启用紧急日志
             'enabled' => true,
 
-            // 日志存储路径（相对于 storage_path）
+            // 日志存储路径：相对路径相对 storage_path 解析（如 logs/emergency 即 storage/logs/emergency）；
+            // 仅允许落在 storage/logs 之内；绝对路径需包含 /logs/ 目录段，否则自动回退到默认目录
             'path' => 'logs/emergency',
 
-            // 日志文件保留天数【预留：当前未实现自动清理】
+            // 日志文件保留天数（EmergencyRenderer 写入新日志时自动清理超过该天数的旧日志）
             'retention_days' => 7,
         ],
     ],
@@ -178,11 +186,11 @@ return [
     ],
 
     /**
-     * 性能监控配置（预留）
+     * 性能监控配置
      *
      * 说明：PerformanceMonitor 类（src/Trace/PerformanceMonitor.php）提供了完整的
-     * 计时与指标统计 API，但当前 Trace 主流程尚未自动接入，需业务方手动调用
-     * PerformanceMonitor::start()/end() 使用。本配置项保留用于未来版本自动接入。
+     * 计时与指标统计 API，当前 Trace 主流程尚未自动接入，需业务方手动调用
+     * PerformanceMonitor::start()/end() 使用。
      */
     'performance_monitoring' => [
         // 是否启用性能监控

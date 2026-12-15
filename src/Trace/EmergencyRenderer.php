@@ -27,6 +27,74 @@ class EmergencyRenderer
     private static bool $responseSent = false;
 
     /**
+     * 构建紧急错误响应对象（不直接 echo / header，可供上层作为 Response 返回）
+     *
+     * 与 render() 的区别：本方法不修改全局输出状态、不清空缓冲区，
+     * 适合在 Laravel 异常处理链中作为兜底 Response 返回。
+     *
+     * @param \Throwable|string $error 异常对象或错误消息
+     * @param int $code HTTP 状态码
+     * @param string|null $format 强制格式 (html|json|text)，null 则自动检测
+     * @return \Illuminate\Http\Response
+     */
+    public static function makeResponse(\Throwable|string $error, int $code = 500, ?string $format = null): \Illuminate\Http\Response
+    {
+        if ($code < 100 || $code > 599) {
+            $code = 500;
+        }
+
+        $errorInfo = self::extractErrorInfo($error);
+        $message = self::getPublicMessage($errorInfo['message'], $code);
+        $format ??= self::detectFormat();
+        if (! in_array($format, ['html', 'json', 'text'], true)) {
+            $format = 'html';
+        }
+
+        $headers = ['Content-Type' => match ($format) {
+            'json' => 'application/json; charset=utf-8',
+            'text' => 'text/plain; charset=utf-8',
+            default => 'text/html; charset=utf-8',
+        }];
+
+        if ($format === 'json') {
+            $payload = [
+                'success' => false,
+                'code' => $code,
+                'message' => $message,
+                'meta' => [
+                    'request_id' => self::generateRequestId(),
+                    'timestamp' => date('c'),
+                    'php' => PHP_VERSION,
+                ],
+            ];
+            if (self::isDebugMode()) {
+                $payload['debug'] = [
+                    'type' => $errorInfo['type'],
+                    'original_message' => $errorInfo['message'],
+                    'file' => $errorInfo['file'],
+                    'line' => $errorInfo['line'],
+                    'trace' => array_filter(explode("\n", $errorInfo['trace'])),
+                ];
+            }
+
+            return new \Illuminate\Http\Response(
+                (string) json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                $code,
+                $headers
+            );
+        }
+
+        if ($format === 'text') {
+            $body = "Error {$code}: {$message}";
+            return new \Illuminate\Http\Response($body, $code, $headers);
+        }
+
+        $body = self::buildInlineHtml($errorInfo, $code, self::isDebugMode(), $message);
+
+        return new \Illuminate\Http\Response($body, $code, $headers);
+    }
+
+    /**
      * 渲染紧急错误响应
      *
      * @param \Throwable|string $error 异常对象或错误消息
@@ -210,7 +278,11 @@ class EmergencyRenderer
             ];
         }
 
-        echo json_encode($response, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $encoded = json_encode($response, JSON_PRETTY_PRINT | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($encoded === false) {
+            $encoded = '{"success":false,"code":500,"message":"Server Error"}';
+        }
+        echo $encoded;
     }
 
     /**
@@ -359,27 +431,24 @@ class EmergencyRenderer
 
             public function __construct(array $info)
             {
-                parent::__construct($info['message'], $info['code']);
+                parent::__construct(
+                    (string) ($info['message'] ?? ''),
+                    is_int($info['code'] ?? null) ? $info['code'] : 500
+                );
                 $this->info = $info;
 
                 try {
                     $reflection = new \ReflectionClass(\Exception::class);
 
                     $fileProp = $reflection->getProperty('file');
-                    if (PHP_VERSION_ID < 80100) {
-                        $fileProp->setAccessible(true);
-                    }
-                    $fileProp->setValue($this, $info['file'] ?? '');
+                    $fileProp->setValue($this, (string) ($info['file'] ?? ''));
 
                     $lineProp = $reflection->getProperty('line');
-                    if (PHP_VERSION_ID < 80100) {
-                        $lineProp->setAccessible(true);
-                    }
-                    $lineProp->setValue($this, $info['line'] ?? 0);
+                    $lineProp->setValue($this, (int) ($info['line'] ?? 0));
 
-                    $traceString = $info['trace'] ?? '';
+                    $traceString = (string) ($info['trace'] ?? '');
                     $trace = [];
-                    if (!empty($traceString)) {
+                    if ($traceString !== '') {
                         $lines = explode("\n", $traceString);
                         foreach ($lines as $line) {
                             if (preg_match('/^#(\d+)\s+(.+)$/', $line, $matches)) {
@@ -389,9 +458,6 @@ class EmergencyRenderer
                     }
 
                     $traceProp = $reflection->getProperty('trace');
-                    if (PHP_VERSION_ID < 80100) {
-                        $traceProp->setAccessible(true);
-                    }
                     $traceProp->setValue($this, $trace);
                 } catch (\Throwable $e) {
                     // 反射失败，忽略
@@ -408,18 +474,27 @@ class EmergencyRenderer
      */
     private static function renderInlineTemplate(array $errorInfo, int $code, bool $isDebug, string $publicMessage): void
     {
-        $title = self::getErrorTitle($code);
+        echo self::buildInlineHtml($errorInfo, $code, $isDebug, $publicMessage);
+    }
+
+    /**
+     * 构建内联错误页面 HTML（DEBUG 区块独立拆分，供 render() 与 makeResponse() 共用）
+     */
+    private static function buildInlineHtml(array $errorInfo, int $code, bool $isDebug, string $publicMessage): string
+    {
+        $title = htmlspecialchars(self::getErrorTitle($code), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $emoji = self::getErrorEmoji($code);
-        $requestId = self::generateRequestId();
+        $requestId = htmlspecialchars(self::generateRequestId(), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $timestamp = date('Y-m-d H:i:s');
+        $safePublicMessage = htmlspecialchars($publicMessage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 
         $debugSection = '';
         if ($isDebug) {
-            $debugType = htmlspecialchars($errorInfo['type'], ENT_QUOTES, 'UTF-8');
-            $debugMessage = htmlspecialchars($errorInfo['message'], ENT_QUOTES, 'UTF-8');
-            $debugFile = htmlspecialchars($errorInfo['file'], ENT_QUOTES, 'UTF-8');
-            $debugLine = $errorInfo['line'];
-            $debugTrace = htmlspecialchars($errorInfo['trace'], ENT_QUOTES, 'UTF-8');
+            $debugType = htmlspecialchars($errorInfo['type'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+            $debugMessage = htmlspecialchars($errorInfo['message'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+            $debugFile = htmlspecialchars($errorInfo['file'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+            $debugLine = (int) $errorInfo['line'];
+            $debugTrace = htmlspecialchars($errorInfo['trace'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 
             $debugSection = <<<DEBUG
         <div class="debug-info">
@@ -434,7 +509,7 @@ class EmergencyRenderer
 DEBUG;
         }
 
-        echo <<<HTML
+        return <<<HTML
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -452,7 +527,7 @@ DEBUG;
         .code { font-size:90px; font-weight:800; line-height:1; margin-bottom:5px; background:linear-gradient(135deg,#fa709a,#fee140); -webkit-background-clip:text; -webkit-text-fill-color:transparent; background-clip:text; animation:pulse 3s ease-in-out infinite; }
         @keyframes pulse { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:.85;transform:scale(.97)} }
         .title { font-size:24px; color:#fff; margin-bottom:12px; font-weight:700; }
-        .msg { font-size:15px; color:rgba(255,255,255,.7); margin-bottom:25px; line-height:1.7; }
+        .msg { font-size:15px; color:rgba(255,255,255,.7); margin-bottom:25px; line-height:1.7; word-break:break-word; }
         .actions { display:flex; gap:12px; justify-content:center; flex-wrap:nowrap; }
         .btn { padding:12px 28px; border-radius:14px; text-decoration:none; font-size:14px; font-weight:600; transition:all .3s cubic-bezier(.16,1,.3,1); border:none; cursor:pointer; display:inline-flex; align-items:center; gap:8px; white-space:nowrap; }
         .btn-primary { background:linear-gradient(135deg,#667eea,#764ba2); color:white; box-shadow:0 4px 20px rgba(102,126,234,.4); }
@@ -481,7 +556,7 @@ DEBUG;
         <span class="emoji">{$emoji}</span>
         <div class="code">{$code}</div>
         <h1 class="title">{$title}</h1>
-        <p class="msg">{$publicMessage}</p>
+        <p class="msg">{$safePublicMessage}</p>
         <div class="actions">
             <a href="/" class="btn btn-primary">返回首页</a>
             <button onclick="location.reload()" class="btn btn-secondary">刷新页面</button>
@@ -507,8 +582,8 @@ HTML;
             header('Content-Type: text/html; charset=utf-8');
         }
 
-        $safeMessage = htmlspecialchars($message, ENT_QUOTES, 'UTF-8');
-        $title = self::getErrorTitle($code);
+        $safeMessage = htmlspecialchars($message, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $title = htmlspecialchars(self::getErrorTitle($code), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 
         // 优先尝试使用 Blade 视图
         try {
@@ -533,7 +608,10 @@ HTML;
                         echo $view->make($viewName, [
                             'code' => $code,
                             'title' => $title,
-                            'message' => $safeMessage,
+                            'message' => $message,
+                            'requestId' => self::generateRequestId(),
+                            'timestamp' => date('Y-m-d H:i:s'),
+                            'isDebug' => self::isDebugMode(),
                         ])->render();
                         return;
                     }
@@ -579,13 +657,17 @@ HTML;
     private static function cleanOutputBuffers(): void
     {
         try {
-            // 获取当前输出缓冲级别
+            if (self::$obFloor === null) {
+                self::$obFloor = ob_get_level();
+            }
+            // 获取当前输出缓冲级别（至少保留初始层级）
             $level = ob_get_level();
+            $floor = self::$obFloor;
             // 防止死循环，设置最大尝试次数
             $maxAttempts = 10;
             $attempts = 0;
-            
-            while ($level > 0 && $attempts < $maxAttempts) {
+
+            while ($level > $floor && $attempts < $maxAttempts) {
                 @ob_end_clean();
                 $newLevel = ob_get_level();
                 // 如果级别没有变化，说明清理失败，跳出循环
@@ -605,6 +687,17 @@ HTML;
      */
     private static function isDebugMode(): bool
     {
+        // 优先使用 Laravel 配置（支持运行时覆盖、config:cache）
+        try {
+            if (function_exists('config')) {
+                $configured = config('app.debug');
+                if (is_bool($configured)) {
+                    return $configured;
+                }
+            }
+        } catch (\Throwable) {
+        }
+
         // 多维度检查调试模式，与 bootstrap.php _t_dbg() 保持一致
         $debug = $_ENV['APP_DEBUG'] ?? $_SERVER['APP_DEBUG'] ?? getenv('APP_DEBUG') ?? false;
 
@@ -693,7 +786,11 @@ HTML;
      */
     private static function generateRequestId(): string
     {
-        return substr(md5(uniqid('', true)), 0, 12);
+        try {
+            return substr(bin2hex(random_bytes(6)), 0, 12);
+        } catch (\Throwable) {
+            return substr(md5(uniqid('', true)), 0, 12);
+        }
     }
 
     /**
@@ -706,20 +803,11 @@ HTML;
     public static function logError(\Throwable|string $error, string $context = ''): void
     {
         try {
-            $message = $error instanceof \Throwable ? $error->getMessage() : (string)$error;
-            $trace = '';
-            
-            if ($error instanceof \Throwable) {
-                // 限制堆栈跟踪长度，防止内存问题
-                $fullTrace = $error->getTraceAsString();
-                $trace = substr($fullTrace, 0, 2000);
-                if (strlen($fullTrace) > 2000) {
-                    $trace .= '... [TRUNCATED]';
-                }
-            }
+            $message = $error instanceof \Throwable ? $error->getMessage() : (string) $error;
 
             // 转义特殊字符，防止日志注入
             $safeMessage = str_replace(["\r", "\n"], ['', ' '], $message);
+            $safeMessage = substr($safeMessage, 0, 2000);
             $safeContext = str_replace(["\r", "\n"], ['', ' '], $context);
 
             $logMessage = sprintf(
@@ -775,14 +863,8 @@ HTML;
         // 1. 优先使用配置的日志路径（相对于 storage_path，未提供 storage_path 时按绝对路径处理）
         if ($configuredPath !== '') {
             try {
-                if (function_exists('storage_path')) {
-                    $configuredDir = str_starts_with($configuredPath, '/')
-                        ? $configuredPath
-                        : storage_path($configuredPath);
-                } else {
-                    $configuredDir = $configuredPath;
-                }
-                if (is_string($configuredDir) && $configuredDir !== '') {
+                $configuredDir = self::resolveConfiguredLogDir($configuredPath);
+                if ($configuredDir !== null) {
                     $possibleLogDirs[] = $configuredDir;
                 }
             } catch (\Throwable) {
@@ -836,6 +918,7 @@ HTML;
                     $logFile = $logDir . '/emergency-' . date('Y-m-d') . '.log';
                     $result = @file_put_contents($logFile, $logMessage, FILE_APPEND | LOCK_EX);
                     if ($result !== false) {
+                        self::cleanupExpiredLogs($logDir);
                         return; // 成功写入，退出
                     }
                 }
@@ -844,6 +927,133 @@ HTML;
                 continue;
             }
         }
+    }
+
+    /**
+     * 按 retention_days 清理过期的紧急日志文件
+     */
+    private static function cleanupExpiredLogs(string $logDir): void
+    {
+        try {
+            $retentionDays = 7;
+            if (function_exists('config')) {
+                $configured = config('trace.fallback_handler.emergency_log.retention_days', 7);
+                if (is_numeric($configured) && (int) $configured > 0) {
+                    $retentionDays = (int) $configured;
+                }
+            }
+            $expireBefore = time() - $retentionDays * 86400;
+            $files = @glob($logDir . '/emergency-*.log');
+            if (! is_array($files)) {
+                return;
+            }
+            foreach ($files as $file) {
+                $mtime = @filemtime($file);
+                if ($mtime !== false && $mtime < $expireBefore && is_file($file)) {
+                    @unlink($file);
+                }
+            }
+        } catch (\Throwable) {
+            // 清理失败不影响日志写入
+        }
+    }
+
+    /**
+     * 解析并校验配置的日志目录
+     *
+     * 仅允许落在 storage/logs 之下（或绝对路径且包含 logs 目录），
+     * 防止配置被污染后 mkdir 任意目录。
+     */
+    private static function resolveConfiguredLogDir(string $configuredPath): ?string
+    {
+        $configuredPath = trim($configuredPath);
+        if ($configuredPath === '' || str_contains($configuredPath, "\0")) {
+            return null;
+        }
+
+        $storageLogs = null;
+        try {
+            if (function_exists('storage_path')) {
+                $storageLogs = realpath(storage_path('logs')) ?: storage_path('logs');
+            }
+        } catch (\Throwable) {
+            $storageLogs = null;
+        }
+
+        // 相对路径按 storage 解析，且必须落在 storage/logs 内
+        if (! str_starts_with($configuredPath, '/')) {
+            $candidates = [];
+            if (function_exists('storage_path')) {
+                $candidates[] = storage_path($configuredPath);
+            }
+            if ($storageLogs !== null) {
+                $candidates[] = $storageLogs . '/' . ltrim($configuredPath, '/');
+            }
+            foreach ($candidates as $candidate) {
+                $resolved = self::normalizeSafePath($candidate);
+                if ($resolved === null) {
+                    continue;
+                }
+                if ($storageLogs === null || self::isPathWithin($resolved, $storageLogs)) {
+                    return $resolved;
+                }
+            }
+
+            return null;
+        }
+
+        // 绝对路径：仅允许包含 logs 段，避免误写系统目录
+        $resolved = self::normalizeSafePath($configuredPath);
+        if ($resolved === null) {
+            return null;
+        }
+        $normalized = str_replace('\\', '/', $resolved);
+        if (! str_contains($normalized, '/logs/') && ! str_ends_with($normalized, '/logs') && ! str_contains(strtolower($normalized), '/log/')) {
+            return null;
+        }
+
+        return $resolved;
+    }
+
+    /**
+     * 规范化路径并拒绝 .. 目录穿越
+     */
+    private static function normalizeSafePath(string $path): ?string
+    {
+        $path = str_replace('\\', '/', $path);
+        if (str_contains($path, "\0") || preg_match('#(^|/)\.\.(/|$)#', $path)) {
+            return null;
+        }
+        $real = realpath($path);
+        if ($real !== false) {
+            return $real;
+        }
+        // 目标可能还未创建：对父目录做 realpath
+        $parent = dirname($path);
+        $base = basename($path);
+        if ($base === '' || $base === '.' || $base === '..') {
+            return null;
+        }
+        $realParent = realpath($parent);
+        if ($realParent === false) {
+            return rtrim($path, '/');
+        }
+
+        return rtrim($realParent, '/') . '/' . $base;
+    }
+
+    /**
+     * 判断路径是否位于指定目录内
+     */
+    private static function isPathWithin(string $path, string $base): bool
+    {
+        $path = str_replace('\\', '/', $path);
+        $base = rtrim(str_replace('\\', '/', $base), '/');
+        if ($base === '') {
+            return false;
+        }
+
+        return $path === $base || str_starts_with($path, $base . '/');
     }
 
     /**

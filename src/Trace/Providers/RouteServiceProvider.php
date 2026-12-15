@@ -2,8 +2,10 @@
 
 namespace zxf\Trace\Providers;
 
-use Illuminate\Foundation\Support\Providers\RouteServiceProvider as ServiceProvider;
+use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\ServiceProvider;
 use zxf\Trace\AssetController;
 
 /**
@@ -33,11 +35,11 @@ use zxf\Trace\AssetController;
 class RouteServiceProvider extends ServiceProvider
 {
     /**
-     * 启动服务
+     * 启动服务（资源路由在 boot 中注册，兼容 Laravel 11+ 已移除的 Foundation RouteServiceProvider 基类）
      */
     public function boot(): void
     {
-        parent::boot();
+        $this->mapAssetRoutes();
     }
 
     /**
